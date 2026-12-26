@@ -1,0 +1,114 @@
+<?xml version="1.0"?>
+
+<ruleset name="Custom Rules"
+         xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+    <description>
+        My custom rules
+    </description>
+
+    <exclude-pattern>.*/generated/.*</exclude-pattern>
+    <exclude-pattern>.*/generated-sources/.*</exclude-pattern>
+
+    <rule ref="category/java/bestpractices.xml">
+        <exclude name="UnusedPrivateMethod"/>
+    </rule>
+    <rule ref="category/java/design.xml">
+        <exclude name="LoosePackageCoupling"/>
+        <exclude name="ExcessiveImports"/>
+        <exclude name="TooManyFields"/>
+        <exclude name="TooManyMethods"/>
+        <exclude name="LawOfDemeter"/>
+        <exclude name="NcssCount"/>
+        <exclude name="CyclomaticComplexity"/>
+        <exclude name="NPathComplexity"/>
+    </rule>
+    <rule ref="category/java/errorprone.xml">
+        <exclude name="SimpleDateFormatNeedsLocale"/>
+        <exclude name="MissingSerialVersionUID"/>
+        <exclude name="UseLocaleWithCaseConversions"/>
+    </rule>
+    <rule ref="category/java/performance.xml"/>
+    <rule ref="category/java/security.xml"/>
+
+    <!-- The next three rules replace the functionality of the naming/VariableNamingConventions rule.  We want to
+        allow "logger" as a special case of static final.  The other two rules are re-implementations of
+        functionality from the builtin rule in XPath since we disabled it, but we want them to be run. -->
+
+    <rule name="StaticFieldsUpperCaseExceptLogger"
+          language="java"
+          message="Variables that are final and static should be in all caps."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>
+            Static final fields should have names in all upper case
+        </description>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                //FieldDeclaration[ ModifierList/Modifier[@Kind='STATIC'] and ModifierList/Modifier[@Kind='FINAL'] ]
+                //VariableId[ upper-case(@Image) != @Image and @Image != 'logger' ]
+            ]]></value>
+            </property>
+        </properties>
+
+        <example><![CDATA[
+        private static final String lower = "foo"; // violation
+        private static final Logger logger = ...;  // ok
+        private static final String CONSTANT = "BAR"; // ok
+    ]]></example>
+    </rule>
+
+    <rule name="VariableNamesStartWithLowerCaseLetter"
+          language="java"
+          message="Variables should start with a lowercase character"
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+
+        <description>
+            Normal (non-static, non-final) variables should start with a lowercase letter.
+        </description>
+
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                //VariableDeclarator[ not(ancestor::FieldDeclaration [ModifierList/Modifier[@Kind='STATIC'] or ModifierList/Modifier[@Kind='FINAL']] ) ]
+                /VariableId[ lower-case(substring(@Image, 1, 1)) != substring(@Image, 1, 1) ]
+            ]]></value>
+            </property>
+        </properties>
+
+        <example><![CDATA[
+        public void foo() {
+            int XYZ; // violation
+            int goodName; // ok
+        }
+
+        private static final int CONSTANT = 1; // ignored
+    ]]></example>
+    </rule>
+
+    <rule name="VariableNamesShouldNotContainUnderscore"
+          language="java"
+          message="Variables that are not final should not contain underscores"
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>
+            Non-final variables should not have underscores in the name
+        </description>
+        <properties>
+            <property name="xpath">
+                <value>
+                    <![CDATA[
+    //VariableDeclaratorId[contains(@name,'_')]/ancestor::VariableDeclarator[not(@final='true')]
+                    ]]>
+                </value>
+            </property>
+        </properties>
+        <example>
+            <![CDATA[
+                public void foo() {
+                    int a_value; // Don't do this
+                }
+            ]]>
+        </example>
+    </rule>
+</ruleset>

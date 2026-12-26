@@ -1,0 +1,92 @@
+import org.codehaus.groovy.runtime.GStringImpl
+
+plugins {
+    id 'gov.raptor.gradle.plugins.build-support' version '10.3.1'
+}
+
+group = "net.gofferje.takx.finnotams"
+description = "FinNOTAM — Fintraffic Sky airspace and NOTAM plugin for TAKX"
+
+ext {
+    takxInstallDir = "/opt/TAKX"
+    pluginInstallDir = "${takxInstallDir}/plugins" as GStringImpl
+    platform = 'linux'
+    takKernelVersion = '9.29.0'
+    worldwindVersion = '2.2.1-TAKX-4'
+}
+
+repositories {
+    flatDir {
+        def modules = []
+        file("$takxInstallDir/modules").eachDirRecurse { dir ->
+            if (dir.isDirectory()) modules << dir.toPath().resolve("main").toFile()
+        }
+        modules << file("$takxInstallDir/modules")
+        dirs "$takxInstallDir/boot", "$takxInstallDir/load", "$takxInstallDir/lib", "$takxInstallDir/plugins", modules
+    }
+    mavenCentral()
+}
+
+Properties localProps = new Properties()
+localProps.setProperty("pluginInstallDir", pluginInstallDir.toString())
+buildSupport.configureLocalProperties(project, localProps)
+buildSupport.configureStandardPlugin(project, false, true, group)
+
+dependencies {
+    implementation "gov.takx:platform:$platformVersion"
+
+    implementation group: 'org.slf4j', name: 'slf4j-api', version: '2.0.17'
+    implementation group: 'jakarta.annotation', name: 'jakarta.annotation-api', version: '2.1.1'
+    implementation group: 'jakarta.enterprise', name: 'jakarta.enterprise.cdi-api', version: '4.0.1'
+    implementation "gov.tak.kernel:takkernel-shared:$takKernelVersion"
+    implementation group: 'gov.tak.kernel', name: "takkernel-engine", version: takKernelVersion
+    implementation group: 'gov.tak.kernel', name: "takkernel-engine-rt-${platform}64", version: takKernelVersion
+    implementation "gov.nasa:worldwind:$worldwindVersion"
+
+    // TAKX-provided libraries — compile against them, do NOT bundle into the jar
+    implementation group: 'com.fasterxml.jackson.core', name: 'jackson-core', version: '2.22.4'
+    implementation group: 'com.fasterxml.jackson.core', name: 'jackson-annotations', version: '2.22'
+    implementation group: 'com.fasterxml.jackson.core', name: 'jackson-databind', version: '2.22.4'
+
+    testImplementation "org.assertj:assertj-core:3.27.7"
+    testImplementation "org.mockito:mockito-core:5.7.0"
+    testImplementation platform('org.junit:junit-bom:5.14.3')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testImplementation "org.junit.platform:junit-platform-launcher:1.9.1"
+
+    testImplementation fileTree(dir: "$takxInstallDir/boot", include: '*.jar')
+    testImplementation fileTree(dir: "$takxInstallDir/load", include: '*.jar')
+    testImplementation fileTree(dir: "$takxInstallDir/lib", include: '*.jar')
+    testImplementation fileTree(dir: "$takxInstallDir/plugins", include: '*.jar')
+    testImplementation fileTree(dir: "$takxInstallDir/modules", include: ['**/main/*.jar', '**/*.jar'])
+}
+
+wrapper {
+    gradleVersion = '9.2.0'
+    distributionType = Wrapper.DistributionType.ALL
+}
+
+tasks.register('uninstall') {
+    group = 'Build'
+    description = 'Delete jar from <takxInstallDir>/plugins'
+    dependsOn(clean)
+    doLast {
+        File takxPluginsDir = new File("${takxInstallDir}/plugins")
+        delete fileTree(takxPluginsDir) {
+            include "${project.name}-${project.version}.jar"
+        }
+    }
+}
+
+configurations {
+    includeInJar { transitive = true }
+    implementation.extendsFrom includeInJar
+}
+
+jar {
+    into('lib') {
+        from configurations.includeInJar
+    }
+}
+
+test.useJUnitPlatform()

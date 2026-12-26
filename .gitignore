@@ -1,0 +1,34 @@
+# Local planning docs (never commit)
+/planning/
+
+# Local agent / assistant instructions (never commit)
+AGENTS.md
+GEMINI.md
+CLAUDE.md
+.claude/
+.codex/
+.opencode/
+.agents/
+
+# Gradle / build output
+.gradle/
+build/
+*.log
+
+# Local machine-specific Gradle properties
+local.properties
+
+# Certificates and secrets (TAK)
+certs/
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*
+
+# IDE / OS files
+.idea/
+*.iml
+.vscode/
+.DS_Store
