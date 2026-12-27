@@ -2,6 +2,7 @@ package net.gofferje.takx.finnotams.service;
 
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import net.gofferje.takx.finnotams.model.SkyMetadata;
 import net.gofferje.takx.finnotams.model.VerticalLimits;
 
 import java.time.Instant;
@@ -19,6 +20,9 @@ import java.util.Map;
  */
 public class LimitCache
 {
+    /** Bump when metadata extraction changes so stale entries are refetched once. */
+    public static final int METADATA_VERSION = 1;
+
     /** Cache entry as persisted. */
     public static class Entry
     {
@@ -34,6 +38,15 @@ public class LimitCache
         public String name;
         public String geometryHashCached;
         public boolean negative;
+        public Integer metadataVersion;
+        public String metaName;
+        public String metaIdentifier;
+        public String metaType;
+        public String activityType;
+        public String hoursOfService;
+        public String remarks;
+        public String workingHoursRemarks;
+        public String airspaceClass;
     }
 
     private static class Document
@@ -151,6 +164,12 @@ public class LimitCache
 
     public static Entry fromLimits(VerticalLimits limits, String geometryHash, String name)
     {
+        return fromDetails(limits, SkyMetadata.EMPTY, geometryHash, name);
+    }
+
+    public static Entry fromDetails(VerticalLimits limits, SkyMetadata metadata, String geometryHash,
+                                    String name)
+    {
         Entry e = new Entry();
         e.rawLower = limits.rawLower();
         e.rawUpper = limits.rawUpper();
@@ -163,7 +182,37 @@ public class LimitCache
         e.geometryHash = geometryHash;
         e.negative = limits.isUnknown();
         e.name = name;
+        applyMetadata(e, metadata);
         return e;
+    }
+
+    public static void applyMetadata(Entry e, SkyMetadata metadata)
+    {
+        SkyMetadata m = metadata == null ? SkyMetadata.EMPTY : metadata;
+        e.metadataVersion = METADATA_VERSION;
+        e.metaName = m.name();
+        e.metaIdentifier = m.identifier();
+        e.metaType = m.type();
+        e.activityType = m.activityType();
+        e.hoursOfService = m.hoursOfService();
+        e.remarks = m.remarks();
+        e.workingHoursRemarks = m.workingHoursRemarks();
+        e.airspaceClass = m.airspaceClass();
+    }
+
+    public static SkyMetadata toMetadata(Entry e)
+    {
+        if (e == null)
+        {
+            return SkyMetadata.EMPTY;
+        }
+        return new SkyMetadata(e.metaName, e.metaIdentifier, e.metaType, e.activityType,
+            e.hoursOfService, e.remarks, e.workingHoursRemarks, e.airspaceClass);
+    }
+
+    public static boolean isMetadataCurrent(Entry e)
+    {
+        return e != null && e.metadataVersion != null && e.metadataVersion >= METADATA_VERSION;
     }
 
     public static Entry negative(String geometryHash, String name)
@@ -174,6 +223,7 @@ public class LimitCache
         e.negative = true;
         e.name = name;
         e.source = "unresolved";
+        applyMetadata(e, SkyMetadata.EMPTY);
         return e;
     }
 

@@ -2,6 +2,8 @@ package net.gofferje.takx.finnotams;
 
 import gov.takx.api.filesystem.IVirtualFileSystem;
 import gov.takx.api.filesystem.VFSScope;
+import gov.takx.api.notification.INotificationService;
+import gov.takx.api.notification.Notification;
 import gov.takx.api.plugin.annotations.AppPlugin;
 import gov.takx.api.plugin.annotations.LibraryDependency;
 import gov.takx.api.plugin.annotations.PluginDescriptor;
@@ -21,7 +23,9 @@ import net.gofferje.takx.finnotams.service.AltitudeResolver;
 import net.gofferje.takx.finnotams.service.CacheStore;
 import net.gofferje.takx.finnotams.service.FileCacheStore;
 import net.gofferje.takx.finnotams.service.LimitCache;
+import net.gofferje.takx.finnotams.service.AlertSoundPlayer;
 import net.gofferje.takx.finnotams.service.MemoryCacheStore;
+import net.gofferje.takx.finnotams.service.NewObjectAlertService;
 import net.gofferje.takx.finnotams.service.PollingCoordinator;
 import net.gofferje.takx.finnotams.service.SettingsCodec;
 import net.gofferje.takx.finnotams.service.SkyDataStore;
@@ -29,6 +33,7 @@ import net.gofferje.takx.finnotams.service.StaticLayerCache;
 import net.gofferje.takx.finnotams.ui.DisclaimerDialog;
 import net.gofferje.takx.finnotams.ui.FinNotamsPanel;
 import net.gofferje.takx.finnotams.ui.PluginCallbacks;
+import jakarta.inject.Inject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -86,6 +91,11 @@ public class FinNotamsAppPlugin extends AAppPlugin implements PluginCallbacks
     private volatile ShapeRenderer renderer;
     private volatile FinNotamsPanel panel;
     private volatile Consumer<net.gofferje.takx.finnotams.model.Snapshot> snapshotListener;
+    private volatile NewObjectAlertService alertService;
+    private volatile AlertSoundPlayer alertSoundPlayer;
+
+    @Inject
+    private INotificationService notificationService;
 
     private volatile String cachedAltitudeUnit = "METERS";
     private volatile long altitudeUnitReadAt;
@@ -101,10 +111,9 @@ public class FinNotamsAppPlugin extends AAppPlugin implements PluginCallbacks
             {
                 return;
             }
-            if (!settingsRestoredFromPluginState)
-            {
-                loadSettingsFromVfs();
-            }
+            // The VFS settings file is written on every change and on stop, so it is at least as
+            // fresh as TAKX's saved plugin state; prefer it and fall back to restored state.
+            loadSettingsFromVfs();
             settings.normalize();
             ensureServices();
 
@@ -129,8 +138,21 @@ public class FinNotamsAppPlugin extends AAppPlugin implements PluginCallbacks
             renderer = new ShapeRenderer(delegate, dataStore, this::settings, this::altitudeUnit);
             renderer.setProgressListener(p -> updatePanelStatus());
 
+            AlertSoundPlayer soundPlayer = new AlertSoundPlayer();
+            alertSoundPlayer = soundPlayer;
+            alertService = new NewObjectAlertService(this::settings, this::showTakxNotification,
+                () -> {
+                    AppSettings current = settings;
+                    soundPlayer.play(current == null ? null : current.alertSoundFile);
+                });
+
             snapshotListener = snap ->
             {
+                NewObjectAlertService alerts = alertService;
+                if (alerts != null)
+                {
+                    alerts.onSnapshot(snap);
+                }
                 ShapeRenderer r = renderer;
                 if (r != null)
                 {
@@ -289,12 +311,51 @@ public class FinNotamsAppPlugin extends AAppPlugin implements PluginCallbacks
             ds.removeListener(listener);
         }
         persistSettingsToVfs();
+        AlertSoundPlayer player = alertSoundPlayer;
+        if (player != null)
+        {
+            player.close();
+        }
+        alertSoundPlayer = null;
+        alertService = null;
         teardownUI(r);
         renderer = null;
         coordinator = null;
         resolver = null;
         dataStore = null;
         snapshotListener = null;
+    }
+
+    private void showTakxNotification(String message)
+    {
+        Runnable task = () ->
+        {
+            INotificationService service = notificationService;
+            if (service == null)
+            {
+                LOG.debug("TAKX notification service unavailable: {}", message);
+                return;
+            }
+            try
+            {
+                service.show(Notification.builder(message)
+                    .setType(Notification.Type.Info)
+                    .setLogged(true)
+                    .build());
+            }
+            catch (Throwable t)
+            {
+                LOG.warn("Could not show TAKX notification: {}", t.toString());
+            }
+        };
+        if (SwingUtilities.isEventDispatchThread())
+        {
+            task.run();
+        }
+        else
+        {
+            SwingUtilities.invokeLater(task);
+        }
     }
 
     private void teardownUI(ShapeRenderer r)
@@ -517,6 +578,16 @@ public class FinNotamsAppPlugin extends AAppPlugin implements PluginCallbacks
     {
         ShapeRenderer r = renderer;
         return r == null ? 0 : r.pendingCount();
+    }
+
+    @Override
+    public void testAlert(boolean notification, boolean sound)
+    {
+        NewObjectAlertService service = alertService;
+        if (service != null)
+        {
+            service.testAlert(notification, sound);
+        }
     }
 
     private void refreshPanel()

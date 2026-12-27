@@ -25,6 +25,9 @@ public interface PluginCallbacks
 
     int pendingShapes();
 
+    /** Triggers a sample notification and/or sound to test new-object alert settings. */
+    void testAlert(boolean notification, boolean sound);
+
     /** Persists settings without changing data (e.g. disclaimer acknowledgement). */
     void persistSettings();
 }

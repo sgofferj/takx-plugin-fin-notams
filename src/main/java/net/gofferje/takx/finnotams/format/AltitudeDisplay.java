@@ -6,7 +6,7 @@ import java.util.Locale;
 
 /**
  * Formats vertical limits as raw ft/FL plus converted values in the user's preferred TAKX altitude unit.
- * FL conversion assumes standard pressure 1013.25 hPa — approximate, informative only.
+ * FL conversion assumes standard pressure 1013.25 hPa. Kept intentionally compact for map/UI display.
  */
 public final class AltitudeDisplay
 {
@@ -27,7 +27,7 @@ public final class AltitudeDisplay
         return limits.rawDisplay();
     }
 
-    /** Converted approximate range in the chosen unit, e.g. {@code ≈ 0 – 2 896 m MSL}. */
+    /** Converted range in the chosen unit, e.g. {@code ≈ 0 – 2 896 m MSL}. */
     public static String converted(VerticalLimits limits, String unit)
     {
         if (limits == null || limits.isUnknown())
@@ -46,7 +46,7 @@ public final class AltitudeDisplay
         String suffix = feet ? " ft MSL" : " m MSL";
         boolean fl = limits.lowerRef() == VerticalLimits.Reference.FL_STD
             || limits.upperRef() == VerticalLimits.Reference.FL_STD;
-        return "≈ " + loTxt + " – " + hiTxt + suffix + (fl ? " (FL STD 1013.25 hPa)" : "");
+        return "≈ " + loTxt + " – " + hiTxt + suffix + (fl ? " (FL standard 1013.25 hPa)" : "");
     }
 
     /** Compact one-line display: raw plus converted (if known). */
@@ -54,20 +54,13 @@ public final class AltitudeDisplay
     {
         String raw = raw(limits);
         String conv = converted(limits, unit);
-        return conv.isEmpty() ? raw : raw + "  " + conv;
+        return conv.isEmpty() ? raw : raw + " (" + conv + ")";
     }
 
-    /** Detail line with explicit approximation label. */
+    /** Detail line with raw and converted values, without meta commentary. */
     public static String detail(VerticalLimits limits, String unit)
     {
-        String raw = raw(limits);
-        String conv = converted(limits, unit);
-        String src = limits != null && limits.source() != null ? " [source: " + limits.source() + "]" : "";
-        if (conv.isEmpty())
-        {
-            return raw + src;
-        }
-        return raw + " — " + conv + " (approximate, informative only)" + src;
+        return full(limits, unit);
     }
 
     private static String limitText(String raw, Double metres, VerticalLimits.Reference ref, boolean feet)
@@ -84,7 +77,6 @@ public final class AltitudeDisplay
         long rounded = Math.round(value);
         if (feet)
         {
-            // round to nearest 100 ft for approximate FL conversions
             rounded = Math.round(value / 100.0) * 100L;
         }
         return groupDigits(rounded);

@@ -77,6 +77,24 @@ class ShapeReconcilerTest
         assertThat(c.recreate()).containsExactly(s2);
     }
 
+
+    @Test
+    void displayNameChangeRecreatesExistingShape()
+    {
+        ShapeSpec oldSpec = new ShapeSpec("az:notam:R:EFR35", "R #1", "desc", "remarks", false,
+            List.of(List.of(new LatLon(60, 24), new LatLon(60, 25), new LatLon(61, 25))), null,
+            Color.RED, Color.BLUE, 2.0, 20, ShapePlan.flat(), "g1", "s1");
+        ShapeSpec newSpec = new ShapeSpec("az:notam:R:EFR35", "EFR35", "desc", "remarks", false,
+            oldSpec.rings(), null, Color.RED, Color.BLUE, 2.0, 20, ShapePlan.flat(), "g1", "s1");
+        ShapeReconciler.Changes c = ShapeReconciler.diff(
+            Map.of(oldSpec.key(), new ShapeReconciler.RenderedState("g1", "s1",
+                newSpec.planHash(), true, "R #1")),
+            Map.of(newSpec.key(), newSpec));
+        assertThat(c.recreate()).containsExactly(newSpec);
+        assertThat(c.create()).isEmpty();
+        assertThat(c.restyle()).isEmpty();
+    }
+
     @Test
     void hidingAndShowingStaticShapesOnLayerToggle()
     {

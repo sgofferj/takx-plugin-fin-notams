@@ -65,6 +65,7 @@ public final class ZoneParser
         String designator = textOrNull(item.get("designator"));
         String type = textOrNull(item.get("type"));
         Long id = item.hasNonNull("id") ? item.get("id").asLong() : null;
+        Integer layerId = item.hasNonNull("airspacedataid") ? item.get("airspacedataid").asInt() : null;
         String identity;
         if (type != null && designator != null)
         {
@@ -95,9 +96,10 @@ public final class ZoneParser
         Double fillOpacity = item.hasNonNull("fillOpacity") ? item.get("fillOpacity").asDouble() : null;
         Double strokeWeight = item.hasNonNull("strokeWeight") ? item.get("strokeWeight").asDouble() : null;
 
-        return new Zone(endpointKind, identity, designator, type, id, polygons,
+        return new Zone(endpointKind, identity, designator, type, id, layerId, polygons,
             textOrNull(item.get("strokeColor")), textOrNull(item.get("fillColor")),
-            strokeOpacity, fillOpacity, strokeWeight, VerticalLimits.unknown());
+            strokeOpacity, fillOpacity, strokeWeight, VerticalLimits.unknown(),
+            SkyMetadataParser.parse(item));
     }
 
     private static String textOrNull(JsonNode n)

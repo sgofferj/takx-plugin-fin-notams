@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -110,6 +111,33 @@ class NotamParserTest
         String json = "{\"notamno\":\"A0003/26\",\"coordinates\":\"6002N02414E\",\"radius\":\"5\"}";
         Notam n = NotamParser.parseNotam(mapper.readTree(json));
         assertThat(n.limits().isUnknown()).isTrue();
+    }
+
+    @Test
+    void notamsAreSortedByValidFromSoonestFirstWithNullsLast() throws Exception
+    {
+        String json = """
+            [{"notamno":"A3/26 NOTAMN","notamstartdatetime":"2026-12-27T00:00:00"},
+             {"notamno":"A1/26 NOTAMN","notamstartdatetime":"2026-12-25T06:00:00"},
+             {"notamno":"A2/26 NOTAMN"}]
+            """;
+        List<Notam> parsed = NotamParser.parseNotams(mapper.readTree(json));
+        assertThat(parsed).extracting(Notam::notamno)
+            .containsExactly("A1/26 NOTAMN", "A3/26 NOTAMN", "A2/26 NOTAMN");
+
+        List<Notam> unsorted = new ArrayList<>(List.of(parsed.get(2), parsed.get(1), parsed.get(0)));
+        assertThat(NotamParser.sortedByValidFrom(unsorted)).extracting(Notam::notamno)
+            .containsExactly("A1/26 NOTAMN", "A3/26 NOTAMN", "A2/26 NOTAMN");
+        assertThat(NotamParser.sortedByValidFrom(null)).isEmpty();
+    }
+
+    @Test
+    void mergedEnrouteNotamsRemainSorted() throws Exception
+    {
+        List<Notam> decoded = NotamParser.parseNotams(data("notamdecode.json"));
+        List<Notam> enroute = NotamParser.parseEnroute(data("enroutenotams.json"));
+        List<Notam> merged = NotamParser.mergeEnroute(decoded, enroute);
+        assertThat(merged).isEqualTo(NotamParser.sortedByValidFrom(merged));
     }
 
     @Test

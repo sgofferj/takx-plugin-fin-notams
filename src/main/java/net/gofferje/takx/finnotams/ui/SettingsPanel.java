@@ -1,6 +1,7 @@
 package net.gofferje.takx.finnotams.ui;
 
 import net.gofferje.takx.finnotams.FinNotamsConstants;
+import net.gofferje.takx.finnotams.model.AlertCategory;
 import net.gofferje.takx.finnotams.model.AppSettings;
 
 import javax.swing.BorderFactory;
@@ -8,17 +9,25 @@ import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JDialog;
+import javax.swing.JFileChooser;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JSpinner;
+import javax.swing.JTextField;
 import javax.swing.SpinnerNumberModel;
-import javax.swing.SwingConstants;
+import javax.swing.filechooser.FileNameExtensionFilter;
+import java.io.File;
 import java.awt.BorderLayout;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
+import java.awt.GridLayout;
 import java.awt.Insets;
+import java.util.EnumMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Set;
 
 /** Modal settings dialog content for FinNOTAM. */
 public class SettingsPanel extends JPanel
@@ -35,6 +44,14 @@ public class SettingsPanel extends JPanel
     private final JCheckBox extrudeElevated;
     private final JCheckBox lowerCaps;
     private final JCheckBox outline3d;
+    private final JCheckBox alertsEnabled;
+    private final JCheckBox alertNotification;
+    private final JCheckBox alertSound;
+    private final JTextField alertSoundFile;
+    private final JButton chooseSoundFile;
+    private final JButton clearSoundFile;
+    private final Map<AlertCategory, JCheckBox> alertCategoryBoxes = new EnumMap<>(AlertCategory.class);
+    private final JButton testAlert;
 
     public SettingsPanel(PluginCallbacks cb, JDialog dialog)
     {
@@ -56,6 +73,28 @@ public class SettingsPanel extends JPanel
             s.extrudeElevatedToGround);
         lowerCaps = new JCheckBox("Show lower-limit caps (outline at lower limit)", s.showLowerCaps);
         outline3d = new JCheckBox("Show vertical corner lines (up to 16 per zone)", s.show3dOutline);
+
+        alertsEnabled = new JCheckBox("Notify / play sound when a new object appears", s.alertsEnabled);
+        alertsEnabled.setToolTipText("Enables alerts for objects that newly appear after startup; "
+            + "existing objects at startup only establish the baseline");
+        alertNotification = new JCheckBox("Show TAKX notification", s.alertNotification);
+        alertNotification.setToolTipText("Display a TAKX toast/notification with the new object names");
+        alertSound = new JCheckBox("Play alert sound", s.alertSound);
+        alertSound.setToolTipText("Play the selected sound file, or a built-in chime when empty "
+            + "(system beep as fallback)");
+        alertSoundFile = new JTextField(s.alertSoundFile == null ? "" : s.alertSoundFile, 26);
+        alertSoundFile.setToolTipText("Optional WAV/AIFF/AU audio file. Leave empty for the built-in chime.");
+        chooseSoundFile = new JButton("Choose…");
+        chooseSoundFile.setToolTipText("Select an audio file for new-object alerts");
+        clearSoundFile = new JButton("Clear");
+        clearSoundFile.setToolTipText("Use the built-in chime instead of a file");
+        chooseSoundFile.addActionListener(e -> chooseAlertSoundFile());
+        clearSoundFile.addActionListener(e -> alertSoundFile.setText(""));
+        testAlert = new JButton("Test notification / sound");
+        testAlert.setToolTipText("Try the currently ticked notification/sound options immediately");
+
+        Set<AlertCategory> selectedCategories = s.alertCategories == null
+            ? AppSettings.defaultAlertCategories() : s.alertCategories;
 
         setLayout(new BorderLayout());
         JPanel form = new JPanel(new GridBagLayout());
@@ -83,8 +122,42 @@ public class SettingsPanel extends JPanel
         addWide(form, gc, lowerCaps);
         addWide(form, gc, outline3d);
 
-        JLabel note = new JLabel("<html>Note: elevated floating caps are approximate (FL values assume 1013.25 hPa). "
-            + "Extrusion walls always run from terrain to the top level in TAKX.</html>");
+        addHeader(form, gc, "New-object alerts");
+        addWide(form, gc, alertsEnabled);
+        JPanel alertOptions = new JPanel();
+        alertOptions.setLayout(new BoxLayout(alertOptions, BoxLayout.Y_AXIS));
+        alertOptions.setBorder(BorderFactory.createEmptyBorder(0, 20, 0, 0));
+        alertOptions.add(alertNotification);
+        alertOptions.add(alertSound);
+        JPanel soundFileRow = new JPanel(new BorderLayout(4, 2));
+        soundFileRow.setBorder(BorderFactory.createEmptyBorder(2, 18, 2, 0));
+        soundFileRow.add(new JLabel("Sound file:"), BorderLayout.WEST);
+        soundFileRow.add(alertSoundFile, BorderLayout.CENTER);
+        JPanel soundFileButtons = new JPanel(new FlowLayout(FlowLayout.LEFT, 3, 0));
+        soundFileButtons.add(chooseSoundFile);
+        soundFileButtons.add(clearSoundFile);
+        soundFileRow.add(soundFileButtons, BorderLayout.EAST);
+        alertOptions.add(soundFileRow);
+        JLabel categoryLabel = new JLabel("Object types that trigger the alert:");
+        categoryLabel.setBorder(BorderFactory.createEmptyBorder(4, 0, 2, 0));
+        alertOptions.add(categoryLabel);
+        JPanel categoryGrid = new JPanel(new GridLayout(0, 2, 10, 1));
+        categoryGrid.setBorder(BorderFactory.createEmptyBorder(0, 0, 4, 0));
+        for (AlertCategory category : AlertCategory.values())
+        {
+            JCheckBox box = new JCheckBox(category.label(), selectedCategories.contains(category));
+            box.setToolTipText(category.description());
+            alertCategoryBoxes.put(category, box);
+            categoryGrid.add(box);
+        }
+        alertOptions.add(categoryGrid);
+        JPanel testRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 2));
+        testRow.add(testAlert);
+        alertOptions.add(testRow);
+        addWideComponent(form, gc, alertOptions);
+
+        JLabel note = new JLabel("<html>Note: FL values assume standard pressure 1013.25 hPa. "
+            + "Extrusion walls run from terrain to the top level in TAKX.</html>");
         note.setFont(note.getFont().deriveFont(Font.PLAIN, 11f));
         gc.gridx = 0;
         gc.gridy++;
@@ -94,6 +167,9 @@ public class SettingsPanel extends JPanel
         form.add(note, gc);
 
         render3d.addActionListener(e -> update3dEnabled());
+        alertsEnabled.addActionListener(e -> updateAlertEnabled());
+        alertSound.addActionListener(e -> updateAlertEnabled());
+        testAlert.addActionListener(e -> cb.testAlert(alertNotification.isSelected(), alertSound.isSelected()));
 
         JScrollPaneHolder scroll = new JScrollPaneHolder(form);
         add(scroll.wrap(), BorderLayout.CENTER);
@@ -128,6 +204,19 @@ public class SettingsPanel extends JPanel
             cur.extrudeElevatedToGround = extrudeElevated.isSelected();
             cur.showLowerCaps = lowerCaps.isSelected();
             cur.show3dOutline = outline3d.isSelected();
+            cur.alertsEnabled = alertsEnabled.isSelected();
+            cur.alertNotification = alertNotification.isSelected();
+            cur.alertSound = alertSound.isSelected();
+            cur.alertSoundFile = alertSoundFile.getText() == null ? "" : alertSoundFile.getText().trim();
+            Set<AlertCategory> categories = new LinkedHashSet<>();
+            for (Map.Entry<AlertCategory, JCheckBox> entry : alertCategoryBoxes.entrySet())
+            {
+                if (entry.getValue().isSelected())
+                {
+                    categories.add(entry.getKey());
+                }
+            }
+            cur.alertCategories = categories;
             cur.normalize();
             cb.applySettings(cur, true);
             dialog.dispose();
@@ -139,6 +228,7 @@ public class SettingsPanel extends JPanel
         south.add(buttons, BorderLayout.EAST);
         add(south, BorderLayout.SOUTH);
         update3dEnabled();
+        updateAlertEnabled();
     }
 
     private void update3dEnabled()
@@ -148,6 +238,43 @@ public class SettingsPanel extends JPanel
         extrudeElevated.setEnabled(on);
         lowerCaps.setEnabled(on);
         outline3d.setEnabled(on);
+    }
+
+    private void updateAlertEnabled()
+    {
+        boolean on = alertsEnabled.isSelected();
+        alertNotification.setEnabled(on);
+        alertSound.setEnabled(on);
+        boolean fileOn = on && alertSound.isSelected();
+        alertSoundFile.setEnabled(fileOn);
+        chooseSoundFile.setEnabled(fileOn);
+        clearSoundFile.setEnabled(fileOn);
+        for (JCheckBox box : alertCategoryBoxes.values())
+        {
+            box.setEnabled(on);
+        }
+    }
+
+    private void chooseAlertSoundFile()
+    {
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle("Select alert sound file");
+        chooser.setFileFilter(new FileNameExtensionFilter(
+            "Audio files (WAV, AIFF, AU)", "wav", "wave", "aiff", "aif", "au"));
+        String current = alertSoundFile.getText() == null ? "" : alertSoundFile.getText().trim();
+        if (!current.isEmpty())
+        {
+            File f = new File(current);
+            if (f.isFile())
+            {
+                chooser.setSelectedFile(f);
+            }
+        }
+        if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION
+            && chooser.getSelectedFile() != null)
+        {
+            alertSoundFile.setText(chooser.getSelectedFile().getAbsolutePath());
+        }
     }
 
     private static void addHeader(JPanel form, GridBagConstraints gc, String text)
@@ -184,11 +311,16 @@ public class SettingsPanel extends JPanel
 
     private static void addWide(JPanel form, GridBagConstraints gc, JCheckBox box)
     {
+        addWideComponent(form, gc, box);
+    }
+
+    private static void addWideComponent(JPanel form, GridBagConstraints gc, javax.swing.JComponent component)
+    {
         gc.gridx = 0;
         gc.gridwidth = 2;
         gc.weightx = 1;
         gc.fill = GridBagConstraints.HORIZONTAL;
-        form.add(box, gc);
+        form.add(component, gc);
         gc.gridy++;
     }
 

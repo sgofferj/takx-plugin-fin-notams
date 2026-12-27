@@ -27,6 +27,8 @@ public abstract class FinNotamsConstants
     public static final int DEFAULT_NOTAM_INTERVAL_SEC = 120;
     public static final int MIN_NOTAM_INTERVAL_SEC = 60;
     public static final int DEFAULT_SETTINGS_VERSION = 1;
+    /** Quiet period after plugin start so initial data loads do not trigger new-object alerts. */
+    public static final long NEW_OBJECT_ALERT_STARTUP_GRACE_MS = 30_000L;
 
     // Sanity bounds for 3D elevation rendering
     public static final double MAX_RENDER_ELEVATION_M = 30000.0;

@@ -63,12 +63,15 @@ public class ShapeRenderer
         final IShapeMapObject<?> object;
         final ShapeSpec spec;
         final boolean visible;
+        /** Actual shape name passed to the shape service (ShapeService keys owned shapes by name). */
+        final String shapeName;
 
-        Entry(IShapeMapObject<?> object, ShapeSpec spec, boolean visible)
+        Entry(IShapeMapObject<?> object, ShapeSpec spec, boolean visible, String shapeName)
         {
             this.object = object;
             this.spec = spec;
             this.visible = visible;
+            this.shapeName = shapeName;
         }
     }
 
@@ -146,7 +149,8 @@ public class ShapeRenderer
             {
                 Entry entry = e.getValue();
                 states.put(e.getKey(), new ShapeReconciler.RenderedState(
-                    entry.spec.geometryHash(), entry.spec.styleHash(), entry.spec.planHash(), entry.visible));
+                    entry.spec.geometryHash(), entry.spec.styleHash(), entry.spec.planHash(),
+                    entry.visible, entry.shapeName));
             }
             ShapeReconciler.Changes changes = ShapeReconciler.diff(states, desired);
             apply(changes, desired);
@@ -191,7 +195,7 @@ public class ShapeRenderer
                 {
                     LOG.debug("Could not hide shape {}: {}", key, ex.getMessage());
                 }
-                rendered.put(key, new Entry(e.object, e.spec, false));
+                rendered.put(key, new Entry(e.object, e.spec, false, e.shapeName));
             }
         }
 
@@ -213,7 +217,7 @@ public class ShapeRenderer
                         // ignore
                     }
                 }
-                rendered.put(spec.key(), new Entry(e.object, spec, true));
+                rendered.put(spec.key(), new Entry(e.object, spec, true, e.shapeName));
             }
             else
             {
@@ -249,7 +253,7 @@ public class ShapeRenderer
                 {
                     LOG.debug("Could not show shape {}: {}", spec.key(), ex.getMessage());
                 }
-                rendered.put(spec.key(), new Entry(e.object, spec, true));
+                rendered.put(spec.key(), new Entry(e.object, spec, true, e.shapeName));
             }
             else
             {
@@ -317,7 +321,7 @@ public class ShapeRenderer
                 IShapeMapObject<?> obj = createShape(shapes, spec);
                 if (obj != null)
                 {
-                    rendered.put(key, new Entry(obj, spec, true));
+                    rendered.put(key, new Entry(obj, spec, true, shapeNameFor(spec)));
                 }
             }
             catch (Exception ex)
@@ -400,7 +404,7 @@ public class ShapeRenderer
         {
             try
             {
-                shapes.deleteShape(spec.key());
+                shapes.deleteShape(shapeNameFor(spec));
             }
             catch (Exception ignored)
             {
@@ -487,7 +491,7 @@ public class ShapeRenderer
             {
                 try
                 {
-                    shapes.deleteShape(spec.key());
+                    shapes.deleteShape(shapeNameFor(spec));
                 }
                 catch (Exception ignored)
                 {
@@ -511,7 +515,8 @@ public class ShapeRenderer
 
     private static void configureCommon(IMutableShape shape, ShapeSpec spec)
     {
-        shape.setName(spec.key());
+        // User-facing shape name starts with the designator; State key stays internal for reconcile.
+        shape.setName(shapeNameFor(spec));
         shape.setDescription(truncate(spec.description(), 4000));
         shape.setRemarks(truncate(spec.remarks(), 8000));
         shape.setLineColor(spec.lineColor());
@@ -607,15 +612,25 @@ public class ShapeRenderer
     @UiThread
     private void deleteShape(IShapeService shapes, String key)
     {
+        Entry entry = rendered.remove(key);
+        if (entry == null)
+        {
+            return;
+        }
         try
         {
-            shapes.deleteShape(key);
+            shapes.deleteShape(entry.shapeName);
         }
         catch (Exception ignored)
         {
             // shape did not exist
         }
-        rendered.remove(key);
+    }
+
+    private static String shapeNameFor(ShapeSpec spec)
+    {
+        String name = ShapeReconciler.displayName(spec);
+        return name == null || name.isBlank() ? spec.key() : name;
     }
 
     public void gotoShape(String key)
@@ -731,11 +746,11 @@ public class ShapeRenderer
         IShapeService shapes = delegate.getShapeService();
         if (shapes != null)
         {
-            for (String key : new ArrayList<>(rendered.keySet()))
+            for (Entry entry : new ArrayList<>(rendered.values()))
             {
                 try
                 {
-                    shapes.deleteShape(key);
+                    shapes.deleteShape(entry.shapeName);
                 }
                 catch (Exception ignored)
                 {

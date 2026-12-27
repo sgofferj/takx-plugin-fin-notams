@@ -32,3 +32,6 @@ certs/
 *.iml
 .vscode/
 .DS_Store
+
+.quality/config
+.licenses/config

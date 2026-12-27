@@ -6,28 +6,29 @@ import net.gofferje.takx.finnotams.api.SkyApiClient;
 import net.gofferje.takx.finnotams.api.SkyApiException;
 import net.gofferje.takx.finnotams.api.SkyEndpoints;
 import net.gofferje.takx.finnotams.geo.GeoMath;
+import net.gofferje.takx.finnotams.model.AirspaceDetails;
 import net.gofferje.takx.finnotams.model.AirspaceFeature;
 import net.gofferje.takx.finnotams.model.LatLon;
 import net.gofferje.takx.finnotams.model.PolygonGeometry;
+import net.gofferje.takx.finnotams.model.SkyMetadata;
 import net.gofferje.takx.finnotams.model.VerticalLimits;
 import net.gofferje.takx.finnotams.model.Zone;
 import net.gofferje.takx.finnotams.parse.AltitudeParser;
 import net.gofferje.takx.finnotams.parse.CoordinateParser;
 import net.gofferje.takx.finnotams.parse.SkyEnvelopeParser;
+import net.gofferje.takx.finnotams.parse.SkyMetadataParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 
 /**
- * Resolves and caches vertical limits for static features and active zones via
- * {@code detailbypoint} (POST), {@code aupdetails} and {@code getaipsupdetailbydesignator}.
+ * Resolves and caches vertical limits and descriptive Sky metadata for static features and active
+ * zones via {@code detailbypoint} (POST), {@code aupdetails} and {@code getaipsupdetailbydesignator}.
  * Never throws to callers; failures become unknown limits and are negatively cached.
  */
 public class AltitudeResolver
@@ -104,6 +105,29 @@ public class AltitudeResolver
     }
 
     /**
+     * Returns cached limits + metadata for a static feature. Old-format entries without metadata
+     * are treated as a miss so they are refreshed once.
+     */
+    public AirspaceDetails cachedStaticDetails(AirspaceFeature feature)
+    {
+        LimitCache.Entry e = cache.get(staticKey(feature));
+        if (e == null || !feature.geometryHash().equals(e.geometryHash)
+            || !LimitCache.isMetadataCurrent(e))
+        {
+            return null;
+        }
+        if (e.negative)
+        {
+            if (within(e.fetchedAt, NEGATIVE_STATIC_TTL))
+            {
+                return new AirspaceDetails(VerticalLimits.unknown(), LimitCache.toMetadata(e));
+            }
+            return null;
+        }
+        return new AirspaceDetails(LimitCache.toLimits(e), LimitCache.toMetadata(e));
+    }
+
+    /**
      * Returns cached limits for a zone if an entry exists for {@code date} (including cached misses).
      * Returns null when a lookup is needed.
      */
@@ -117,27 +141,40 @@ public class AltitudeResolver
         return LimitCache.toLimits(e);
     }
 
+    /** Returns cached limits + metadata for a zone date key; old entries without metadata miss. */
+    public AirspaceDetails cachedZoneDetails(Zone zone, LocalDate date)
+    {
+        LimitCache.Entry e = cache.get(dynKey(zone, date));
+        if (e == null || !LimitCache.isMetadataCurrent(e))
+        {
+            return null;
+        }
+        return new AirspaceDetails(LimitCache.toLimits(e), LimitCache.toMetadata(e));
+    }
+
     // ------------------------------------------------------------------ lookups
 
     /**
-     * Resolves limits for a static feature lacking limits using {@code detailbypoint}. Uses cache; performs
-     * at most one HTTP lookup. Returns unknown on any failure / miss (and caches it negatively).
+     * Resolves limits for a static feature lacking limits using {@code detailbypoint}. Uses cache;
+     * performs at most one HTTP lookup. Returns unknown on any failure / miss (and caches it negatively).
      */
     public VerticalLimits lookupStatic(AirspaceFeature feature, LocalDate date)
     {
-        VerticalLimits cached = cachedStatic(feature);
+        return resolveStatic(feature, date).limits();
+    }
+
+    /** Resolves vertical limits and metadata for a static feature (cached per geometry hash). */
+    public AirspaceDetails resolveStatic(AirspaceFeature feature, LocalDate date)
+    {
+        AirspaceDetails cached = cachedStaticDetails(feature);
         if (cached != null)
         {
             return cached;
         }
-        VerticalLimits result = VerticalLimits.unknown();
+        AirspaceDetails result = AirspaceDetails.unknown();
         try
         {
-            if (feature.polygons().isEmpty())
-            {
-                result = VerticalLimits.unknown();
-            }
-            else
+            if (!feature.polygons().isEmpty())
             {
                 PolygonGeometry main = largestPolygon(feature.polygons());
                 LatLon point = GeoMath.representativePoint(main);
@@ -147,8 +184,14 @@ public class AltitudeResolver
                     JsonNode match = matchCandidate(airspace, feature.name(), feature.type(), main);
                     if (match != null)
                     {
-                        result = AltitudeParser.fromTextPair(
+                        VerticalLimits limits = AltitudeParser.fromTextPair(
                             text(match.get("lowerLimit")), text(match.get("upperLimit")), "detailbypoint");
+                        SkyMetadata metadata = SkyMetadataParser.parse(match);
+                        if (metadata.isEmpty() && feature.metadata() != null)
+                        {
+                            metadata = feature.metadata();
+                        }
+                        result = new AirspaceDetails(limits, metadata);
                     }
                 }
             }
@@ -157,15 +200,17 @@ public class AltitudeResolver
         {
             LOG.debug("detailbypoint failed for layer {} feature {}: {}",
                 feature.layerId(), feature.featureIndex(), e.getMessage());
-            result = VerticalLimits.unknown();
+            result = AirspaceDetails.unknown();
         }
-        if (result.isUnknown())
+        if (result.limits().isUnknown())
         {
-            cache.put(staticKey(feature), LimitCache.negative(feature.geometryHash(), feature.name()));
+            cache.put(staticKey(feature), LimitCache.fromDetails(VerticalLimits.unknown(),
+                result.metadata(), feature.geometryHash(), feature.name()));
         }
         else
         {
-            cache.put(staticKey(feature), LimitCache.fromLimits(result, feature.geometryHash(), feature.name()));
+            cache.put(staticKey(feature), LimitCache.fromDetails(result.limits(), result.metadata(),
+                feature.geometryHash(), feature.name()));
         }
         return result;
     }
@@ -176,25 +221,43 @@ public class AltitudeResolver
      */
     public VerticalLimits lookupZone(Zone zone, LocalDate date)
     {
-        VerticalLimits cached = cachedZone(zone, date);
+        return resolveZone(zone, date).limits();
+    }
+
+    /** Resolves vertical limits and descriptive metadata for an active zone (cached per date). */
+    public AirspaceDetails resolveZone(Zone zone, LocalDate date)
+    {
+        AirspaceDetails cached = cachedZoneDetails(zone, date);
         if (cached != null)
         {
             return cached;
         }
         String key = dynKey(zone, date);
-        VerticalLimits result = VerticalLimits.unknown();
+        AirspaceDetails result = AirspaceDetails.unknown();
         try
         {
             if ("aipsup".equals(zone.endpointKind()))
             {
-                result = lookupAipSup(zone, date);
+                result = lookupAipSupDetails(zone, date);
+                if (result.limits().isUnknown() || !hasActivityDetails(result.metadata()))
+                {
+                    AirspaceDetails byPoint = tryZoneByPoint(zone, date);
+                    if (byPoint != null)
+                    {
+                        result = mergeDetails(result, byPoint);
+                    }
+                }
             }
             else
             {
-                result = lookupAup(zone, date);
-                if (result.isUnknown())
+                result = lookupAupDetails(zone, date);
+                if (result.limits().isUnknown() || !hasActivityDetails(result.metadata()))
                 {
-                    result = lookupZoneByPoint(zone, date);
+                    AirspaceDetails byPoint = tryZoneByPoint(zone, date);
+                    if (byPoint != null)
+                    {
+                        result = mergeDetails(result, byPoint);
+                    }
                 }
             }
         }
@@ -202,32 +265,45 @@ public class AltitudeResolver
         {
             LOG.debug("Altitude lookup failed for zone {} ({}): {}", zone.designator(), zone.endpointKind(),
                 e.getMessage());
-            result = VerticalLimits.unknown();
+            result = AirspaceDetails.unknown();
         }
-        if (result.isUnknown())
-        {
-            cache.put(key, LimitCache.negative(null, zone.designator()));
-        }
-        else
-        {
-            cache.put(key, LimitCache.fromLimits(result, null, zone.designator()));
-        }
+        cache.put(key, LimitCache.fromDetails(result.limits(), result.metadata(), null, zone.designator()));
         return result;
     }
 
-    private VerticalLimits lookupAipSup(Zone zone, LocalDate date) throws SkyApiException
+    private AirspaceDetails mergeDetails(AirspaceDetails primary, AirspaceDetails fallback)
+    {
+        if (primary == null)
+        {
+            return fallback == null ? AirspaceDetails.unknown() : fallback;
+        }
+        if (fallback == null)
+        {
+            return primary;
+        }
+        VerticalLimits limits = primary.limits().isUnknown() ? fallback.limits() : primary.limits();
+        SkyMetadata metadata = primary.metadata().prefer(fallback.metadata());
+        return new AirspaceDetails(limits, metadata);
+    }
+
+    private static boolean hasActivityDetails(SkyMetadata metadata)
+    {
+        return metadata != null && metadata.hasActivityDetails();
+    }
+
+    private AirspaceDetails lookupAipSupDetails(Zone zone, LocalDate date) throws SkyApiException
     {
         String designator = zone.designator();
         if (designator == null || designator.isBlank())
         {
-            return VerticalLimits.unknown();
+            return AirspaceDetails.unknown();
         }
         pace();
         SkyApiClient.Response resp = client.get(SkyEndpoints.aipsupDetail(designator, SkyEndpoints.dateParam(date)));
         JsonNode data = SkyEnvelopeParser.dataOrNull(mapper, resp.body());
         if (data == null)
         {
-            return VerticalLimits.unknown();
+            return AirspaceDetails.unknown();
         }
         JsonNode arr = data.get("aipsupZone");
         JsonNode item = null;
@@ -241,24 +317,26 @@ public class AltitudeResolver
         }
         if (item == null)
         {
-            return VerticalLimits.unknown();
+            return AirspaceDetails.unknown();
         }
-        return AltitudeParser.fromTextPair(text(item.get("lowerLimit")), text(item.get("upperLimit")), "AIP SUP");
+        VerticalLimits limits = AltitudeParser.fromTextPair(text(item.get("lowerLimit")),
+            text(item.get("upperLimit")), "AIP SUP");
+        return new AirspaceDetails(limits, SkyMetadataParser.parse(item));
     }
 
-    private VerticalLimits lookupAup(Zone zone, LocalDate date) throws SkyApiException
+    private AirspaceDetails lookupAupDetails(Zone zone, LocalDate date) throws SkyApiException
     {
         String designator = zone.designator();
         if (designator == null || designator.isBlank())
         {
-            return VerticalLimits.unknown();
+            return AirspaceDetails.unknown();
         }
         pace();
         SkyApiClient.Response resp = client.get(SkyEndpoints.aupDetails(designator, SkyEndpoints.dateParam(date)));
         JsonNode data = SkyEnvelopeParser.dataOrNull(mapper, resp.body());
         if (data == null)
         {
-            return VerticalLimits.unknown();
+            return AirspaceDetails.unknown();
         }
         JsonNode item = null;
         if (data.isArray())
@@ -282,32 +360,43 @@ public class AltitudeResolver
         }
         if (item == null)
         {
-            return VerticalLimits.unknown();
+            return AirspaceDetails.unknown();
         }
-        return AltitudeParser.fromAup(text(item.get("lowerLimit")), text(item.get("lowerLimitReference")),
-            text(item.get("upperLimit")), text(item.get("upperLimitReference")), "AUP/UUP");
+        VerticalLimits limits = AltitudeParser.fromAup(text(item.get("lowerLimit")),
+            text(item.get("lowerLimitReference")), text(item.get("upperLimit")),
+            text(item.get("upperLimitReference")), "AUP/UUP");
+        return new AirspaceDetails(limits, SkyMetadataParser.parse(item));
     }
 
-    private VerticalLimits lookupZoneByPoint(Zone zone, LocalDate date) throws SkyApiException
+    private AirspaceDetails tryZoneByPoint(Zone zone, LocalDate date)
     {
-        if (zone.polygons().isEmpty())
+        try
         {
-            return VerticalLimits.unknown();
+            if (zone.polygons().isEmpty())
+            {
+                return null;
+            }
+            PolygonGeometry main = largestPolygon(zone.polygons());
+            LatLon point = GeoMath.representativePoint(main);
+            JsonNode airspace = detailByPoint(point, date);
+            if (airspace == null)
+            {
+                return null;
+            }
+            JsonNode match = matchCandidate(airspace, zone.designator(), zone.type(), main);
+            if (match == null)
+            {
+                return null;
+            }
+            VerticalLimits limits = AltitudeParser.fromTextPair(text(match.get("lowerLimit")),
+                text(match.get("upperLimit")), "detailbypoint");
+            return new AirspaceDetails(limits, SkyMetadataParser.parse(match));
         }
-        PolygonGeometry main = largestPolygon(zone.polygons());
-        LatLon point = GeoMath.representativePoint(main);
-        JsonNode airspace = detailByPoint(point, date);
-        if (airspace == null)
+        catch (Exception e)
         {
-            return VerticalLimits.unknown();
+            LOG.debug("detailbypoint fallback failed for zone {}: {}", zone.designator(), e.getMessage());
+            return null;
         }
-        JsonNode match = matchCandidate(airspace, zone.designator(), zone.type(), main);
-        if (match == null)
-        {
-            return VerticalLimits.unknown();
-        }
-        return AltitudeParser.fromTextPair(text(match.get("lowerLimit")), text(match.get("upperLimit")),
-            "detailbypoint");
     }
 
     private JsonNode detailByPoint(LatLon point, LocalDate date) throws SkyApiException
@@ -315,6 +404,10 @@ public class AltitudeResolver
         pace();
         String url = SkyEndpoints.detailByPoint(point.lat(), point.lon(), SkyEndpoints.dateParam(date));
         SkyApiClient.Response resp = client.postJson(url, "{}");
+        if (resp == null)
+        {
+            return null;
+        }
         JsonNode data = SkyEnvelopeParser.requireData(mapper, resp.body());
         if (data == null || data.isNull())
         {

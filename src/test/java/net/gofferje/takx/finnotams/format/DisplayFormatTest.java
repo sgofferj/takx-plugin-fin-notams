@@ -22,7 +22,8 @@ class DisplayFormatTest
         assertThat(AltitudeDisplay.full(limits, AltitudeDisplay.UNIT_METRES))
             .contains("SFC – FL095").contains("2 896 m");
         assertThat(AltitudeDisplay.detail(limits, AltitudeDisplay.UNIT_METRES))
-            .contains("approximate").contains("NOTAM F/G");
+            .contains("SFC – FL095").contains("2 896 m MSL")
+            .doesNotContain("approximate").doesNotContain("informative");
     }
 
     @Test

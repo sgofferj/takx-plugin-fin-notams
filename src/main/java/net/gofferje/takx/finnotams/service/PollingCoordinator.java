@@ -6,10 +6,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import net.gofferje.takx.finnotams.FinNotamsConstants;
 import net.gofferje.takx.finnotams.api.SkyApiClient;
 import net.gofferje.takx.finnotams.api.SkyEndpoints;
+import net.gofferje.takx.finnotams.model.AirspaceDetails;
 import net.gofferje.takx.finnotams.model.AirspaceFeature;
 import net.gofferje.takx.finnotams.model.AirspaceLayer;
 import net.gofferje.takx.finnotams.model.AppSettings;
 import net.gofferje.takx.finnotams.model.Notam;
+import net.gofferje.takx.finnotams.model.SkyMetadata;
 import net.gofferje.takx.finnotams.model.VerticalLimits;
 import net.gofferje.takx.finnotams.model.Zone;
 import net.gofferje.takx.finnotams.parse.GeoJsonParser;
@@ -23,7 +25,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -435,7 +436,7 @@ public class PollingCoordinator
         return headers;
     }
 
-    private Map<Integer, AirspaceLayer> buildLayersFromCache()
+    Map<Integer, AirspaceLayer> buildLayersFromCache()
     {
         Map<Integer, AirspaceLayer> out = new LinkedHashMap<>();
         try
@@ -453,43 +454,52 @@ public class PollingCoordinator
                 geoData = SkyEnvelopeParser.requireData(mapper, geoBody);
             }
 
+            Map<Integer, JsonNode> zffById = new LinkedHashMap<>();
+            if (zffData != null && zffData.isArray())
+            {
+                for (JsonNode e : zffData)
+                {
+                    int id = e.path("airSpaceDataID").asInt(-1);
+                    if (id >= 0)
+                    {
+                        zffById.put(id, e);
+                    }
+                }
+            }
             Map<Integer, JsonNode> geoById = new LinkedHashMap<>();
             if (geoData != null && geoData.isArray())
             {
                 for (JsonNode e : geoData)
                 {
-                    geoById.put(e.path("airSpaceDataID").asInt(-1), e);
+                    int id = e.path("airSpaceDataID").asInt(-1);
+                    if (id >= 0)
+                    {
+                        geoById.put(id, e);
+                    }
                 }
             }
 
-            List<JsonNode> metadata = new ArrayList<>();
-            if (zffData != null && zffData.isArray())
-            {
-                for (JsonNode e : zffData)
-                {
-                    metadata.add(e);
-                }
-            }
-            else
-            {
-                metadata.addAll(geoById.values());
-            }
-            metadata.sort(Comparator.comparingInt(n -> n.path("airSpaceDataID").asInt(0)));
+            // Union of both metadata sources so layers only present in geojson (e.g. 75 R,
+            // 76 D, 8 FBZ, 10 TRA, 11 TSA, 12 CBA) are still listed and toggleable.
+            Set<Integer> ids = new java.util.TreeSet<>();
+            ids.addAll(zffById.keySet());
+            ids.addAll(geoById.keySet());
 
-            for (JsonNode meta : metadata)
+            for (int id : ids)
             {
-                int id = meta.path("airSpaceDataID").asInt(-1);
-                if (id < 0)
-                {
-                    continue;
-                }
-                String zoneName = text(meta.get("zoneName"));
-                String zoneType = text(meta.get("zoneType"));
+                JsonNode zffMeta = zffById.get(id);
+                JsonNode geoMeta = geoById.get(id);
+                String zoneName = firstText(text(zffMeta == null ? null : zffMeta.get("zoneName")),
+                    text(geoMeta == null ? null : geoMeta.get("zoneName")));
+                String zoneType = firstText(text(zffMeta == null ? null : zffMeta.get("zoneType")),
+                    text(geoMeta == null ? null : geoMeta.get("zoneType")));
                 if (zoneName == null)
                 {
                     zoneName = "Layer " + id;
                 }
-                String fileName = text(meta.get("fileName"));
+                JsonNode styleMeta = zffMeta != null ? zffMeta : geoMeta;
+                String fileName = text(zffMeta == null ? null : zffMeta.get("fileName"));
+
                 List<AirspaceFeature> features = new ArrayList<>();
                 if (fileName != null)
                 {
@@ -507,33 +517,31 @@ public class PollingCoordinator
                         }
                     }
                 }
-                if (features.isEmpty())
+                if (features.isEmpty() && geoMeta != null)
                 {
-                    JsonNode geoEntry = geoById.get(id);
-                    if (geoEntry != null)
-                    {
-                        features = new ArrayList<>(GeoJsonParser.parseFeatureCollection(geoEntry, id, false));
-                    }
+                    features = new ArrayList<>(GeoJsonParser.parseFeatureCollection(geoMeta, id, false));
                 }
-                List<AirspaceFeature> withLimits = new ArrayList<>(features.size());
+
+                List<AirspaceFeature> withDetails = new ArrayList<>(features.size());
                 for (AirspaceFeature f : features)
                 {
                     AirspaceFeature updated = f;
-                    if (f.limits().isUnknown())
+                    AirspaceDetails cached = resolver.cachedStaticDetails(f);
+                    if (cached != null)
                     {
-                        VerticalLimits cached = resolver.cachedStatic(f);
-                        if (cached != null && !cached.isUnknown())
-                        {
-                            updated = f.withLimits(cached);
-                        }
+                        VerticalLimits limits = cached.limits().isUnknown() ? f.limits() : cached.limits();
+                        SkyMetadata metadata = cached.metadata().prefer(f.metadata());
+                        updated = f.withDetails(limits, metadata);
                     }
-                    withLimits.add(updated);
+                    withDetails.add(updated);
                 }
                 out.put(id, new AirspaceLayer(id, zoneName, zoneType,
-                    meta.path("isDynamic").asBoolean(false),
-                    text(meta.get("strokeColor")), text(meta.get("fillColor")),
-                    meta.path("strokeOpacity").asDouble(1.0), meta.path("fillOpacity").asDouble(0.15),
-                    meta.path("strokeWeight").asDouble(2.0), withLimits));
+                    styleMeta != null && styleMeta.path("isDynamic").asBoolean(false),
+                    styleMeta == null ? null : text(styleMeta.get("strokeColor")),
+                    styleMeta == null ? null : text(styleMeta.get("fillColor")),
+                    styleMeta == null ? 1.0 : styleMeta.path("strokeOpacity").asDouble(1.0),
+                    styleMeta == null ? 0.15 : styleMeta.path("fillOpacity").asDouble(0.15),
+                    styleMeta == null ? 2.0 : styleMeta.path("strokeWeight").asDouble(2.0), withDetails));
             }
         }
         catch (Exception e)
@@ -582,11 +590,15 @@ public class PollingCoordinator
             boolean visible = settings.isLayerVisible(layer.id());
             for (AirspaceFeature f : layer.features())
             {
-                if (!f.limits().isUnknown() || f.polygons().isEmpty())
+                if (f.polygons().isEmpty())
                 {
                     continue;
                 }
-                if (resolver.cachedStatic(f) != null)
+                if (!f.limits().isUnknown() && !f.metadata().isEmpty())
+                {
+                    continue;
+                }
+                if (resolver.cachedStaticDetails(f) != null)
                 {
                     continue;
                 }
@@ -607,7 +619,7 @@ public class PollingCoordinator
         {
             return;
         }
-        LOG.info("Resolving altitude limits for {} static airspace features in background", total);
+        LOG.info("Resolving altitude limits and metadata for {} static airspace features in background", total);
         List<AirspaceFeature> all = new ArrayList<>(total);
         all.addAll(visibleTasks);
         all.addAll(otherTasks);
@@ -618,10 +630,11 @@ public class PollingCoordinator
             {
                 break;
             }
-            VerticalLimits limits = resolver.lookupStatic(f, today);
-            if (!limits.isUnknown())
+            AirspaceDetails details = resolver.resolveStatic(f, today);
+            if (!details.limits().isUnknown() || !details.metadata().isEmpty())
             {
-                if (store.updateStaticLimits(f.layerId(), f.featureIndex(), limits))
+                if (store.updateStaticDetails(f.layerId(), f.featureIndex(), details.limits(),
+                    details.metadata()))
                 {
                     staticEnrichResolved++;
                 }
@@ -634,7 +647,7 @@ public class PollingCoordinator
             }
         }
         store.notifyChanged();
-        LOG.info("Static altitude resolution finished: {}/{} resolved", staticEnrichResolved, staticEnrichTotal);
+        LOG.info("Static airspace resolution finished: {}/{} resolved", staticEnrichResolved, staticEnrichTotal);
     }
 
     public static boolean isUasLayer(AirspaceLayer layer)
@@ -713,17 +726,19 @@ public class PollingCoordinator
                 List<Zone> zones = zonesByKind.getOrDefault(kind, List.of());
                 for (Zone z : zones)
                 {
-                    Zone withLimits = z;
-                    VerticalLimits cached = resolver.cachedZone(z, today);
+                    Zone mergedZone = z;
+                    AirspaceDetails cached = resolver.cachedZoneDetails(z, today);
                     if (cached != null)
                     {
-                        withLimits = z.withLimits(cached);
+                        VerticalLimits limits = cached.limits().isUnknown() ? z.limits() : cached.limits();
+                        SkyMetadata metadata = cached.metadata().prefer(z.metadata());
+                        mergedZone = z.withDetails(limits, metadata);
                     }
-                    else if (z.limits().isUnknown())
+                    else if (z.limits().isUnknown() || z.metadata().isEmpty())
                     {
                         anyUnknown = true;
                     }
-                    merged.add(withLimits);
+                    merged.add(mergedZone);
                 }
             }
             if (anyChanged || !merged.equals(store.snapshot().activeZones()))
@@ -788,7 +803,12 @@ public class PollingCoordinator
         List<Zone> tasks = new ArrayList<>();
         for (Zone z : store.snapshot().activeZones())
         {
-            if (z.limits().isUnknown() && resolver.cachedZone(z, today) == null)
+            if (z.polygons().isEmpty())
+            {
+                continue;
+            }
+            if ((z.limits().isUnknown() || z.metadata().isEmpty())
+                && resolver.cachedZoneDetails(z, today) == null)
             {
                 tasks.add(z);
             }
@@ -806,8 +826,9 @@ public class PollingCoordinator
             {
                 break;
             }
-            VerticalLimits limits = resolver.lookupZone(z, today);
-            if (!limits.isUnknown() && store.updateZoneLimits(z.key(), limits))
+            AirspaceDetails details = resolver.resolveZone(z, today);
+            if ((!details.limits().isUnknown() || !details.metadata().isEmpty())
+                && store.updateZoneDetails(z.key(), details.limits(), details.metadata()))
             {
                 dynEnrichResolved++;
             }
@@ -950,6 +971,11 @@ public class PollingCoordinator
         }
         String s = n.asText();
         return s == null || s.isBlank() ? null : s.trim();
+    }
+
+    private static String firstText(String a, String b)
+    {
+        return a != null && !a.isBlank() ? a : (b != null && !b.isBlank() ? b : null);
     }
 
 }

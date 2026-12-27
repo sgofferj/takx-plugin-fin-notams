@@ -14,8 +14,14 @@ public final class ShapeReconciler
     {
     }
 
-    public record RenderedState(String geometryHash, String styleHash, String planHash, boolean visible)
+    public record RenderedState(String geometryHash, String styleHash, String planHash, boolean visible,
+                                String displayName)
     {
+        /** Backwards-compatible constructor when the shape display name is not tracked. */
+        public RenderedState(String geometryHash, String styleHash, String planHash, boolean visible)
+        {
+            this(geometryHash, styleHash, planHash, visible, null);
+        }
     }
 
     public record Changes(
@@ -102,7 +108,9 @@ public final class ShapeReconciler
             boolean geomChanged = !r.geometryHash().equals(spec.geometryHash());
             boolean planChanged = !r.planHash().equals(spec.planHash());
             boolean styleChanged = !r.styleHash().equals(spec.styleHash());
-            if (geomChanged || planChanged)
+            boolean nameChanged = r.displayName() != null
+                && !r.displayName().equals(displayName(spec));
+            if (geomChanged || planChanged || nameChanged)
             {
                 recreate.add(spec);
             }
@@ -137,5 +145,15 @@ public final class ShapeReconciler
             }
         }
         return new Changes(create, recreate, restyle, show, hide, delete);
+    }
+
+    public static String displayName(ShapeSpec spec)
+    {
+        if (spec == null)
+        {
+            return "";
+        }
+        String name = spec.displayName();
+        return name == null || name.isBlank() ? spec.key() : name;
     }
 }

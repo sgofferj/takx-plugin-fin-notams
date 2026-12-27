@@ -1,11 +1,13 @@
 package net.gofferje.takx.finnotams.ui;
 
+import net.gofferje.takx.finnotams.format.AirspaceDisplay;
 import net.gofferje.takx.finnotams.format.AltitudeDisplay;
 import net.gofferje.takx.finnotams.format.TimeDisplay;
 import net.gofferje.takx.finnotams.model.AirspaceLayer;
 import net.gofferje.takx.finnotams.model.AppSettings;
 import net.gofferje.takx.finnotams.model.EndpointStatus;
 import net.gofferje.takx.finnotams.model.Notam;
+import net.gofferje.takx.finnotams.model.SkyMetadata;
 import net.gofferje.takx.finnotams.model.Snapshot;
 import net.gofferje.takx.finnotams.model.VerticalLimits;
 import net.gofferje.takx.finnotams.model.Zone;
@@ -57,7 +59,7 @@ import java.util.Objects;
 public class FinNotamsPanel extends JPanel
 {
     private static final String DISCLAIMER_FOOTER =
-        "Informative only — verify against official sources (AIS Finland ais.fi, AUP/UUP, Traficom NtM, Droneinfo).";
+        "Verify against official sources: AIS Finland ais.fi, AUP/UUP, Traficom NtM, Droneinfo.";
 
     private final PluginCallbacks cb;
 
@@ -169,11 +171,19 @@ public class FinNotamsPanel extends JPanel
                 {
                     toggleLayer(node.layer.id());
                 }
+                else if (last instanceof ActiveLayerNode node)
+                {
+                    toggleLayer(node.layerId());
+                }
+                else if (last instanceof NotamNode)
+                {
+                    toggleNotams();
+                }
             }
         });
 
         JButton defaults = new JButton("Reset to defaults");
-        defaults.setToolTipText("Default visible layers: R, D, P and all UAS sub-layers");
+        defaults.setToolTipText("Default visible: R, D, P, UAS sub-layers and dynamic/active airspace layers");
         defaults.addActionListener(e ->
         {
             AppSettings cur = cb.settings().copy();
@@ -185,8 +195,9 @@ public class FinNotamsPanel extends JPanel
         JPanel hint = new JPanel(new BorderLayout());
         hint.setBorder(BorderFactory.createEmptyBorder(2, 6, 4, 6));
         JLabel hintLabel = new JLabel("<html>Checked layers are shown on the map. "
-            + "Default: <b>R</b>, <b>D</b>, <b>P</b> and all <b>UAS</b> sub-layers. "
-            + "Active zones / NOTAMs are controlled in Settings.</html>");
+            + "Default: <b>R</b>, <b>D</b>, <b>P</b>, <b>UAS</b> sub-layers and dynamic active zones "
+            + "(TRA/TSA/CBA/FBZ, temporary restricted/danger/other, NOTAM/AUP R/D/P). "
+            + "Use the NOTAMs row to toggle NOTAM circles.</html>");
         hintLabel.setFont(hintLabel.getFont().deriveFont(Font.PLAIN, 11f));
         hint.add(hintLabel, BorderLayout.CENTER);
         hint.add(defaults, BorderLayout.EAST);
@@ -382,11 +393,19 @@ public class FinNotamsPanel extends JPanel
 
     private void updateLayerTree(Snapshot snap)
     {
+        Map<Integer, Integer> activeCounts = activeCountsByLayer(snap);
         StringBuilder sig = new StringBuilder();
         for (AirspaceLayer l : snap.layers().values())
         {
-            sig.append(l.id()).append(':').append(l.features().size()).append(';');
+            sig.append(l.id()).append(':').append(l.zoneName()).append(':')
+                .append(l.features().size()).append(':')
+                .append(activeCounts.getOrDefault(l.id(), 0)).append(';');
         }
+        for (Map.Entry<Integer, Integer> e : new java.util.TreeMap<>(activeCounts).entrySet())
+        {
+            sig.append("a").append(e.getKey()).append(':').append(e.getValue()).append(';');
+        }
+        sig.append("n:").append(snap.notams().size());
         String newSig = sig.toString();
         if (newSig.equals(layerSignature))
         {
@@ -394,6 +413,9 @@ public class FinNotamsPanel extends JPanel
         }
         layerSignature = newSig;
         rootNode.removeAllChildren();
+
+        // Static airspace catalogue grouped by zone type
+        DefaultMutableTreeNode staticGroup = new DefaultMutableTreeNode("Static layers");
         Map<String, List<AirspaceLayer>> groups = new LinkedHashMap<>();
         snap.layers().values().stream()
             .sorted((a, b) -> Integer.compare(a.id(), b.id()))
@@ -407,10 +429,29 @@ public class FinNotamsPanel extends JPanel
             DefaultMutableTreeNode groupNode = new DefaultMutableTreeNode(e.getKey());
             for (AirspaceLayer layer : e.getValue())
             {
-                groupNode.add(new DefaultMutableTreeNode(new LayerNode(layer)));
+                groupNode.add(new DefaultMutableTreeNode(new LayerNode(layer,
+                    activeCounts.getOrDefault(layer.id(), 0))));
             }
-            rootNode.add(groupNode);
+            staticGroup.add(groupNode);
         }
+        rootNode.add(staticGroup);
+
+        // Dynamic / active layers (explicit rows for R, D, Temp other, Temp restricted, TSA, ...)
+        Map<Integer, String> labels = activeLayerLabels(snap);
+        if (!labels.isEmpty())
+        {
+            DefaultMutableTreeNode activeGroup = new DefaultMutableTreeNode("Dynamic / active zones");
+            for (Map.Entry<Integer, String> e : labels.entrySet())
+            {
+                activeGroup.add(new DefaultMutableTreeNode(new ActiveLayerNode(e.getKey(), e.getValue(),
+                    activeCounts.getOrDefault(e.getKey(), 0))));
+            }
+            rootNode.add(activeGroup);
+        }
+
+        // NOTAM overlay toggle
+        rootNode.add(new DefaultMutableTreeNode(new NotamNode(snap.notams().size())));
+
         treeModel.reload();
         for (int i = 0; i < layerTree.getRowCount(); i++)
         {
@@ -418,11 +459,67 @@ public class FinNotamsPanel extends JPanel
         }
     }
 
+    private static Map<Integer, Integer> activeCountsByLayer(Snapshot snap)
+    {
+        Map<Integer, Integer> counts = new LinkedHashMap<>();
+        for (Zone z : snap.activeZones())
+        {
+            Integer id = ShapePlanBuilder.effectiveZoneLayerId(z);
+            if (id != null)
+            {
+                counts.merge(id, 1, Integer::sum);
+            }
+        }
+        return counts;
+    }
+
+    private static Map<Integer, String> activeLayerLabels(Snapshot snap)
+    {
+        Map<Integer, String> labels = new java.util.TreeMap<>();
+        Map<Integer, AirspaceLayer> catalog = new LinkedHashMap<>();
+        for (AirspaceLayer l : snap.layers().values())
+        {
+            catalog.put(l.id(), l);
+        }
+        for (Zone z : snap.activeZones())
+        {
+            Integer id = ShapePlanBuilder.effectiveZoneLayerId(z);
+            if (id == null || labels.containsKey(id))
+            {
+                continue;
+            }
+            AirspaceLayer l = catalog.get(id);
+            String label;
+            if (l != null && l.zoneName() != null && !l.zoneName().isBlank())
+            {
+                label = l.zoneName();
+            }
+            else if (z.type() != null && !z.type().isBlank())
+            {
+                label = AirspaceDisplay.typeLabel(z.type());
+            }
+            else
+            {
+                label = "Layer " + id;
+            }
+            labels.put(id, label);
+        }
+        return labels;
+    }
+
     private void toggleLayer(int layerId)
     {
         AppSettings cur = cb.settings().copy();
         boolean now = !cur.isLayerVisible(layerId);
         cur.setLayerVisible(layerId, now);
+        cb.applySettings(cur, false);
+        updateLayerRendererState();
+    }
+
+    private void toggleNotams()
+    {
+        AppSettings cur = cb.settings().copy();
+        cur.showNotams = !cur.showNotams;
         cb.applySettings(cur, false);
         updateLayerRendererState();
     }
@@ -468,23 +565,49 @@ public class FinNotamsPanel extends JPanel
             return;
         }
         String unit = cb.altitudeUnit();
+        SkyMetadata meta = z.metadata() == null ? SkyMetadata.EMPTY : z.metadata();
+        String rawType = z.type() != null && !z.type().isBlank() ? z.type()
+            : (meta.type() != null ? meta.type() : null);
         StringBuilder sb = new StringBuilder();
-        sb.append("Designator: ").append(z.designator() == null ? "—" : z.designator()).append('\n');
-        sb.append("Type: ").append(z.type() == null ? "—" : z.type()).append('\n');
-        sb.append("Source: ").append(zoneSource(z.endpointKind())).append('\n');
-        sb.append("Identity: ").append(z.identity()).append('\n');
-        sb.append("Vertical limits: ").append(AltitudeDisplay.raw(z.limits())).append('\n');
-        String conv = AltitudeDisplay.converted(z.limits(), unit);
-        if (!conv.isEmpty())
+        sb.append("Designator: ").append(z.designator() == null ? z.identity() : z.designator()).append('\n');
+        if (meta.name() != null)
         {
-            sb.append("Approx.: ").append(conv).append(" (approximate — informative only)\n");
+            sb.append("Name: ").append(meta.name()).append('\n');
         }
-        if (z.limits().source() != null && !"unknown".equals(z.limits().source()))
+        sb.append("Type: ").append(AirspaceDisplay.typeWithCode(rawType)).append('\n');
+        sb.append("Status: Active\n");
+        sb.append("Source: ").append(AirspaceDisplay.sourceLabel(z.endpointKind())).append('\n');
+        sb.append("Lower limit: ").append(AirspaceDisplay.lowerLimit(z.limits())).append('\n');
+        sb.append("Upper limit: ").append(AirspaceDisplay.upperLimit(z.limits())).append('\n');
+        String full = AltitudeDisplay.full(z.limits(), unit);
+        if (!"unknown".equals(full))
         {
-            sb.append("Limit source: ").append(z.limits().source()).append('\n');
+            sb.append("Limits: ").append(full).append('\n');
         }
-        sb.append("State: active (as returned by the Sky API for the current local date)\n");
-        zoneDetail.setText(sb.toString());
+        String activity = AirspaceDisplay.activityLabel(meta.activityType());
+        if (activity != null)
+        {
+            sb.append("Activity type: ").append(activity).append('\n');
+        }
+        String hours = AirspaceDisplay.hoursLabel(meta.hoursOfService());
+        if (hours != null)
+        {
+            sb.append("Time of activity: ").append(hours).append('\n');
+        }
+        String airspaceClass = AirspaceDisplay.airspaceClassLabel(meta.airspaceClass());
+        if (airspaceClass != null)
+        {
+            sb.append("Airspace class: ").append(airspaceClass).append('\n');
+        }
+        if (meta.remarks() != null)
+        {
+            sb.append("Remarks: ").append(meta.remarks()).append('\n');
+        }
+        if (meta.workingHoursRemarks() != null)
+        {
+            sb.append("Working hours remarks: ").append(meta.workingHoursRemarks()).append('\n');
+        }
+        zoneDetail.setText(sb.toString().trim());
         zoneDetail.setCaretPosition(0);
     }
 
@@ -506,19 +629,19 @@ public class FinNotamsPanel extends JPanel
         {
             sb.append("Q-code: ").append(n.qCode()).append('\n');
         }
-        sb.append("From (UTC): ").append(TimeDisplay.utcAndLocal(n.start())).append('\n');
-        sb.append("To   (UTC): ").append(TimeDisplay.utcAndLocal(n.end())).append('\n');
-        sb.append("F): ").append(n.fRaw() == null ? "—" : n.fRaw())
-            .append("    G): ").append(n.gRaw() == null ? "—" : n.gRaw()).append('\n');
-        sb.append("Vertical limits: ").append(AltitudeDisplay.raw(n.limits())).append('\n');
-        String conv = AltitudeDisplay.converted(n.limits(), unit);
-        if (!conv.isEmpty())
+        sb.append("Valid from (UTC / local): ").append(TimeDisplay.utcAndLocal(n.start())).append('\n');
+        sb.append("Valid to   (UTC / local): ").append(TimeDisplay.utcAndLocal(n.end())).append('\n');
+        sb.append("Lower limit: ").append(AirspaceDisplay.lowerLimit(n.limits())).append('\n');
+        sb.append("Upper limit: ").append(AirspaceDisplay.upperLimit(n.limits())).append('\n');
+        String full = AltitudeDisplay.full(n.limits(), unit);
+        if (!"unknown".equals(full))
         {
-            sb.append("Approx.: ").append(conv).append(" (approximate — informative only)\n");
+            sb.append("Limits: ").append(full).append('\n');
         }
-        if (n.limits().source() != null && !"unknown".equals(n.limits().source()))
+        if (n.fRaw() != null || n.gRaw() != null)
         {
-            sb.append("Limit source: ").append(n.limits().source()).append('\n');
+            sb.append("F: ").append(n.fRaw() == null ? "—" : n.fRaw())
+                .append("    G: ").append(n.gRaw() == null ? "—" : n.gRaw()).append('\n');
         }
         if (n.qLineLower() != null || n.qLineUpper() != null)
         {
@@ -670,12 +793,30 @@ public class FinNotamsPanel extends JPanel
         };
     }
 
-    private record LayerNode(AirspaceLayer layer)
+    private record LayerNode(AirspaceLayer layer, int activeCount)
     {
         @Override
         public String toString()
         {
             return layer.zoneName();
+        }
+    }
+
+    private record ActiveLayerNode(int layerId, String label, int activeCount)
+    {
+        @Override
+        public String toString()
+        {
+            return label;
+        }
+    }
+
+    private record NotamNode(int count)
+    {
+        @Override
+        public String toString()
+        {
+            return "NOTAMs";
         }
     }
 
@@ -690,27 +831,56 @@ public class FinNotamsPanel extends JPanel
         public Component getTreeCellRendererComponent(JTree tree, Object value, boolean selected,
                                                       boolean expanded, boolean leaf, int row, boolean hasFocus)
         {
-            if (value instanceof DefaultMutableTreeNode node && node.getUserObject() instanceof LayerNode ln)
+            if (value instanceof DefaultMutableTreeNode node)
             {
-                AirspaceLayer layer = ln.layer();
-                AppSettings s = cb.settings();
-                setVisible(true);
-                setSelected(s.isLayerVisible(layer.id()));
-                Color swatch = ShapePlanBuilder.parseHex(layer.strokeColorHex(),
-                    ShapePlanBuilder.defaultColor(layer.zoneName(), layer.zoneType(), "static"));
-                String color = String.format("#%02x%02x%02x", swatch.getRed(), swatch.getGreen(), swatch.getBlue());
-                setText("<html><font color='" + color + "'>■</font> " + escapeHtml(layer.zoneName())
-                    + " <span style='color:#888'>(" + layer.features().size() + ")</span></html>");
-                setFont(tree.getFont());
-                if (selected)
+                Object obj = node.getUserObject();
+                if (obj instanceof LayerNode ln)
                 {
-                    setBackground(tree.getBackground().darker());
+                    AirspaceLayer layer = ln.layer();
+                    AppSettings s = cb.settings();
+                    setVisible(true);
+                    setSelected(s.isLayerVisible(layer.id()));
+                    Color swatch = ShapePlanBuilder.parseHex(layer.strokeColorHex(),
+                        ShapePlanBuilder.defaultColor(layer.zoneName(), layer.zoneType(), "static"));
+                    String color = String.format("#%02x%02x%02x", swatch.getRed(), swatch.getGreen(),
+                        swatch.getBlue());
+                    String counts = ln.activeCount() > 0
+                        ? " - " + layer.features().size() + " static, " + ln.activeCount() + " active"
+                        : " - " + layer.features().size();
+                    setText("<html><font color='" + color + "'>■</font> " + escapeHtml(layer.zoneName())
+                        + " <span style='color:#888'>(" + counts + ")</span></html>");
+                    setFont(tree.getFont());
+                    if (selected)
+                    {
+                        setBackground(tree.getBackground().darker());
+                    }
+                    else
+                    {
+                        setBackground(tree.getBackground());
+                    }
+                    return this;
                 }
-                else
+                if (obj instanceof ActiveLayerNode an)
                 {
-                    setBackground(tree.getBackground());
+                    AppSettings s = cb.settings();
+                    setVisible(true);
+                    setSelected(s.isLayerVisible(an.layerId()));
+                    setText("<html>" + escapeHtml(an.label())
+                        + " <span style='color:#888'>(" + an.activeCount() + " active)</span></html>");
+                    setFont(tree.getFont());
+                    setBackground(selected ? tree.getBackground().darker() : tree.getBackground());
+                    return this;
                 }
-                return this;
+                if (obj instanceof NotamNode nn)
+                {
+                    AppSettings s = cb.settings();
+                    setVisible(true);
+                    setSelected(s.showNotams);
+                    setText("<html>NOTAMs <span style='color:#888'>(" + nn.count() + ")</span></html>");
+                    setFont(tree.getFont());
+                    setBackground(selected ? tree.getBackground().darker() : tree.getBackground());
+                    return this;
+                }
             }
             setVisible(true);
             setSelected(false);
@@ -733,7 +903,7 @@ public class FinNotamsPanel extends JPanel
 
     private static class ZoneTableModel extends AbstractTableModel
     {
-        private static final String[] COLS = {"Designator", "Type", "Source", "Limits", "From", "To"};
+        private static final String[] COLS = {"Designator", "Name", "Type", "Source", "Limits", "Activity"};
         private final PluginCallbacks cb;
         private List<Zone> all = List.of();
         private List<Zone> filtered = List.of();
@@ -767,8 +937,11 @@ public class FinNotamsPanel extends JPanel
                 List<Zone> out = new ArrayList<>();
                 for (Zone z : all)
                 {
+                    SkyMetadata meta = z.metadata() == null ? SkyMetadata.EMPTY : z.metadata();
                     String hay = (nz(z.designator()) + " " + nz(z.type()) + " " + nz(z.identity()) + " "
-                        + zoneSource(z.endpointKind()) + " " + limitsHaystack(z.limits())).toLowerCase(Locale.ROOT);
+                        + nz(meta.name()) + " " + nz(meta.activityType()) + " " + nz(meta.hoursOfService())
+                        + " " + nz(meta.remarks()) + " " + zoneSource(z.endpointKind()) + " "
+                        + limitsHaystack(z.limits())).toLowerCase(Locale.ROOT);
                     if (hay.contains(filter))
                     {
                         out.add(z);
@@ -806,14 +979,23 @@ public class FinNotamsPanel extends JPanel
         public Object getValueAt(int row, int col)
         {
             Zone z = filtered.get(row);
+            SkyMetadata meta = z.metadata() == null ? SkyMetadata.EMPTY : z.metadata();
+            String rawType = z.type() != null && !z.type().isBlank() ? z.type() : meta.type();
             return switch (col)
             {
                 case 0 -> z.designator() != null ? z.designator() : z.identity();
-                case 1 -> nz(z.type());
-                case 2 -> zoneSource(z.endpointKind());
-                case 3 -> AltitudeDisplay.full(z.limits(), cb.altitudeUnit());
-                case 4 -> "active";
-                case 5 -> "—";
+                case 1 -> meta.name() != null ? meta.name() : "—";
+                case 2 -> AirspaceDisplay.typeWithCode(rawType);
+                case 3 -> AirspaceDisplay.sourceLabel(z.endpointKind());
+                case 4 -> AltitudeDisplay.full(z.limits(), cb.altitudeUnit());
+                case 5 -> {
+                    String hours = AirspaceDisplay.hoursLabel(meta.hoursOfService());
+                    String activity = AirspaceDisplay.activityLabel(meta.activityType());
+                    if (hours != null && activity != null) yield hours + " · " + activity;
+                    if (hours != null) yield hours;
+                    if (activity != null) yield activity;
+                    yield "Active";
+                }
                 default -> "";
             };
         }

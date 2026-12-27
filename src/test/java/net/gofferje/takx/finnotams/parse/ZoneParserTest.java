@@ -36,6 +36,7 @@ class ZoneParserTest
             assertThat(z.designator()).isNotBlank();
             assertThat(z.polygons()).isNotEmpty();
             assertThat(z.limits().isUnknown()).isTrue();
+            assertThat(z.layerId()).isIn(75, 76);
         });
         assertThat(zones.stream().map(z -> z.designator()).distinct().count())
             .isEqualTo(zones.size());
@@ -85,6 +86,7 @@ class ZoneParserTest
         assertThat(z.identity()).isEqualTo("TSA:EFTSAN33");
         assertThat(z.key()).isEqualTo("az:dyn11:TSA:EFTSAN33");
         assertThat(z.limits().isUnknown()).isTrue();
+        assertThat(z.layerId()).isEqualTo(11);
     }
 
     @Test

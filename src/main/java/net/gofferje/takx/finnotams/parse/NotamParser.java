@@ -12,6 +12,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,6 +22,9 @@ public final class NotamParser
 {
     private static final double MIN_CIRCLE_RADIUS_M = 500.0;
     private static final int CIRCLE_VERTICES = 36;
+    private static final Comparator<Notam> BY_VALID_FROM = Comparator
+        .comparing(Notam::start, Comparator.nullsLast(Comparator.naturalOrder()))
+        .thenComparing(n -> n.notamno() == null ? "" : n.notamno());
 
     private NotamParser()
     {
@@ -48,6 +52,19 @@ public final class NotamParser
                 // skip malformed NOTAM
             }
         }
+        out.sort(BY_VALID_FROM);
+        return out;
+    }
+
+    /** Sorts NOTAMs by valid-from (soonest first); entries without a start time go last. */
+    public static List<Notam> sortedByValidFrom(List<Notam> notams)
+    {
+        if (notams == null)
+        {
+            return List.of();
+        }
+        List<Notam> out = new ArrayList<>(notams);
+        out.sort(BY_VALID_FROM);
         return out;
     }
 
@@ -134,6 +151,7 @@ public final class NotamParser
                 rawStart, rawEnd, null, null, VerticalLimits.unknown(null, null, "unresolved"),
                 null, null));
         }
+        out.sort(BY_VALID_FROM);
         return out;
     }
 
@@ -168,7 +186,7 @@ public final class NotamParser
                 byNo.put(e.notamno(), merged);
             }
         }
-        return new ArrayList<>(byNo.values());
+        return sortedByValidFrom(new ArrayList<>(byNo.values()));
     }
 
     /** Sky returns {@code yyyy-MM-dd'T'HH:mm:ss} without offset; NOTAM convention is UTC. */

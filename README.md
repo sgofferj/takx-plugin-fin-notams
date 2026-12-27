@@ -39,19 +39,32 @@ temporary zones) and EFIN NOTAMs on the TAKX 3D map.
 
 ## Features
 
-- **Static airspace catalogue** from Fintraffic Sky: R, D, P, UAS layers (UAS Zone, Permissive,
-  Prohibitive, Aerial Filming Permission) and optionally FIR, CTR, TMA, CTA, CTA/TMA Delegated, RMZ,
-  FIZ, SECTOR, ADIZ, Åland RAS and other miscellaneous layers.
+- **Static airspace catalogue** from Fintraffic Sky (`zonesfromfile` merged with `geojson` layer
+  metadata): R, D, P, UAS layers (UAS Zone, Permissive, Prohibitive, Aerial Filming Permission) and
+  optionally FIR, CTR, TMA, CTA, CTA/TMA Delegated, RMZ, FIZ, SECTOR, ADIZ, Åland RAS and other
+  miscellaneous layers.
 - **Dynamic active zones**: R/D/P activated by NOTAM or AUP, AUP/UUP areas (TRA/TSA/CBA/FBZ), and AIP
   SUP temporary zones, polled on a configurable interval.
-- **NOTAMs**: EFIN NOTAMs (Q-code / F–G limits / circle geometry) polled on a configurable interval.
-- **Vertical limits**: raw ft/FL plus converted values in the TAKX default altitude unit
-  (`altitudeUnits` user preference; metric if unavailable). `UNL`/unknown zones stay flat.
+- **NOTAMs**: EFIN NOTAMs (Q-code / F–G limits / circle geometry) polled on a configurable interval
+  and sorted by valid-from (soonest first, entries without a start time last).
+- **Vertical limits and airspace metadata**: raw ft/FL plus converted values in the TAKX default
+  altitude unit (`altitudeUnits` user preference; metric if unavailable). `UNL`/unknown zones stay
+  flat. `detailbypoint`, `aupdetails` and AIP SUP detail responses enrich static features and active
+  zones with name, identifier, type, activity type (e.g. `MILOPS`), hours of service (e.g. `H24`),
+  airspace class, remarks and working-hours remarks, shown in friendly form (e.g. `R` →
+  `Restricted Area (R)`) in the panel and shape descriptions/remarks.
+- **Map shape names** start with the airspace/NOTAM designator (e.g. `EFR125`, `A5824/26`) rather
+  than internal reconciliation keys; shapes remain keyed internally for stable updates and cleanup.
 - **Optional 3D rendering**: top face at the upper limit, terrain-to-top extrusion for surface zones,
   floating cap for elevated lower limits (optional extrusion down to ground), optional lower caps and
   vertical corner outlines.
-- **Layer tree + tables** with per-layer colours and counts, active-zone and NOTAM tables, filters,
-  details (UTC + Europe/Helsinki local time, DST-aware) and "go to" on the map.
+- **Layer tree + tables**: static layers and dynamic/active layers (R, D, temporary other/restricted,
+  TSA, TRA, CBA, FBZ, …) with active counts and a NOTAM toggle; per-layer colours, active-zone and
+  NOTAM tables, filters, details (UTC + Europe/Helsinki local time, DST-aware) and "go to" on the map.
+- **New-object alerts** (optional): TAKX notification and/or a selected audio file (or built-in
+  chime) when a newly appearing active zone, NOTAM or static airspace feature matches the selected
+  object types. Existing objects at plugin start only establish a baseline; a short startup grace
+  suppresses the initial data load.
 - **No CoT / TAK Server sharing** — map display only.
 
 ## Default layers
@@ -112,13 +125,33 @@ or the settings dialog.
 ```
 
 The build writes `build/libs/plugin.finnotams-<version>.jar` (development builds are versioned
-`1.0.0-SNAPSHOT`) and copies it into `/opt/TAKX/plugins`. The jar contains only the plugin classes and
+`0.1.0-SNAPSHOT`; `-Prelease -Pfinal` builds the release version from `projectVersion.txt`) and copies
+it into `/opt/TAKX/plugins`. The jar contains only the plugin classes and
 resources; TAKX, TAK kernel, WorldWind and Jackson are **not** bundled (Jackson is referenced through
 `@LibraryDependency`; the jar must not contain `gov/takx/**`, `gov/tak/**`, `gov/nasa/**` or
 `com/fasterxml/**`). TAKX is configured via `takxInstallDir` in `build.gradle` (default `/opt/TAKX`).
 
 Restart TAKX after installing the jar. On first start, the disclaimer dialog appears before the map
 updates begin; acknowledge it to persist the confirmation and continue.
+
+### Versioning and releases
+
+FinNOTAM uses semantic versioning (`MAJOR.MINOR.PATCH`) stored in
+[`projectVersion.txt`](projectVersion.txt); the current version is `0.1.0`. Release builds use Gradle's
+`-Prelease -Pfinal` flags (which require a clean git working tree). Bump the version before
+committing/releasing (PATCH for fixes, MINOR for backward-compatible features/settings, MAJOR for
+breaking changes) and update the README version reference.
+
+After committing and pushing the release version, build and publish a GitHub release with the jar
+attached:
+
+```bash
+scripts/release.sh
+```
+
+The script verifies a clean working tree, runs `./gradlew clean test jar -Prelease -Pfinal`, and runs
+`gh release create v<version> build/libs/plugin.finnotams-<version>.jar --generate-notes`. It requires
+an authenticated `gh` CLI with permission to create releases in the repository.
 
 ## Settings
 
@@ -129,6 +162,20 @@ Open the settings dialog from the FinNOTAM panel (gear button):
 - **3D display**: `renderAltitude3D` (default on), `extrudeSurfaceZones` (default on),
   `extrudeElevatedToGround` (default off), `showLowerCaps` (default off), `show3dOutline` (default off)
 - **Cache maintenance**: reset cached data, retry previously failed altitude lookups
+- **New-object alerts** (default off, opt-in): master switch "Notify / play sound when a new object
+  appears", separate **Show TAKX notification** (TAKX toast) and **Play alert sound** toggles, an
+  optional **Sound file** selector (`alertSoundFile`; WAV/AIFF/AU via file chooser, with Clear to
+  return to the built-in two-tone chime; falls back to the chime/system beep if the file is missing
+  or unplayable), and per-type checkboxes for what triggers an alert:
+  - Active R/D/P (NOTAM/AUP)
+  - AIP SUP temporary zones
+  - AUP/UUP TRA, TSA, CBA, FBZ
+  - EFIN NOTAMs
+  - Static R/D/P & temporary areas, static UAS zones, other static airspace
+  - **Test notification / sound** button triggers a sample immediately (using the current ticks)
+  The first populated snapshot after startup is used as the baseline and the first 30 seconds are
+  quiet, so restarting the plugin/TAKX does not alert for all existing objects. Removed objects are
+  forgotten; if one reappears later it counts as newly appearing.
 - Layer visibility checkboxes are in the **Layers** tab of the panel
 
 Settings and the disclaimer acknowledgement are persisted in the TAKX VFS (and plugin state) and
@@ -157,7 +204,7 @@ zones), Eurocontrol NMB2B (AUP/UUP). FinNOTAM is not affiliated with or endorsed
 organisations. Fintraffic Sky API is used politely (descriptive User-Agent, conditional requests,
 caching, conservative polling intervals).
 
-Author: Stefan Gofferje · © 2026 · Plugin family `net.gofferje.takx.finnotams` · version 1.0.0
+Author: Stefan Gofferje · © 2026 · Plugin family `net.gofferje.takx.finnotams` · version 0.1.0
 
 ## License
 

@@ -1,5 +1,6 @@
 package net.gofferje.takx.finnotams.render;
 
+import net.gofferje.takx.finnotams.format.AirspaceDisplay;
 import net.gofferje.takx.finnotams.format.AltitudeDisplay;
 import net.gofferje.takx.finnotams.geo.GeoMath;
 import net.gofferje.takx.finnotams.model.AirspaceFeature;
@@ -8,6 +9,7 @@ import net.gofferje.takx.finnotams.model.AppSettings;
 import net.gofferje.takx.finnotams.model.LatLon;
 import net.gofferje.takx.finnotams.model.Notam;
 import net.gofferje.takx.finnotams.model.PolygonGeometry;
+import net.gofferje.takx.finnotams.model.SkyMetadata;
 import net.gofferje.takx.finnotams.model.Snapshot;
 import net.gofferje.takx.finnotams.model.VerticalLimits;
 import net.gofferje.takx.finnotams.model.Zone;
@@ -54,11 +56,16 @@ public final class ShapePlanBuilder
                 addStaticLayer(out, layer, s, unit);
             });
 
-        // Active zones
+        // Active zones (honor per-layer visibility for the zone's Sky layer id)
         if (s.showActiveZones)
         {
             for (Zone zone : snapshot.activeZones())
             {
+                Integer layerId = effectiveZoneLayerId(zone);
+                if (layerId != null && !s.isLayerVisible(layerId))
+                {
+                    continue;
+                }
                 addZone(out, zone, s, unit);
             }
         }
@@ -70,6 +77,66 @@ public final class ShapePlanBuilder
             {
                 addNotam(out, notam, s, unit);
             }
+        }
+        return deduplicateDisplayNames(out);
+    }
+
+    /** Layer id controlling an active zone's visibility (Sky airspacedataid, else kind/type fallback). */
+    public static Integer effectiveZoneLayerId(Zone zone)
+    {
+        if (zone == null)
+        {
+            return null;
+        }
+        if (zone.layerId() != null)
+        {
+            return zone.layerId();
+        }
+        String kind = zone.endpointKind() == null ? "" : zone.endpointKind();
+        String type = zone.type() == null ? "" : zone.type();
+        if (PollingCoordinator.KIND_NOTAM.equals(kind))
+        {
+            return type.equalsIgnoreCase("D") ? 76 : 75;
+        }
+        if (PollingCoordinator.KIND_AIPSUP.equals(kind))
+        {
+            if (type.toLowerCase(Locale.ROOT).contains("danger")) return 88;
+            if (type.toLowerCase(Locale.ROOT).contains("restricted")) return 24;
+            return 95;
+        }
+        return switch (kind)
+        {
+            case PollingCoordinator.KIND_DYN8 -> 8;
+            case PollingCoordinator.KIND_DYN10 -> 10;
+            case PollingCoordinator.KIND_DYN11 -> 11;
+            case PollingCoordinator.KIND_DYN12 -> 12;
+            default -> null;
+        };
+    }
+
+    /** Ensures every ShapeSpec has a unique display name while preserving designator-first names. */
+    private static Map<String, ShapeSpec> deduplicateDisplayNames(Map<String, ShapeSpec> specs)
+    {
+        java.util.Set<String> used = new java.util.HashSet<>();
+        Map<String, ShapeSpec> out = new LinkedHashMap<>();
+        for (Map.Entry<String, ShapeSpec> e : specs.entrySet())
+        {
+            ShapeSpec spec = e.getValue();
+            String base = spec.displayName() == null || spec.displayName().isBlank()
+                ? spec.key() : spec.displayName();
+            String name = base;
+            for (int n = 2; !used.add(name); n++)
+            {
+                name = base + " #" + n;
+            }
+            if (!name.equals(spec.displayName()))
+            {
+                spec = new ShapeSpec(spec.key(), name, spec.description(), spec.remarks(),
+                    spec.polyline(), spec.rings(), spec.line(), spec.lineColor(), spec.fillColor(),
+                    spec.lineWidth(), spec.opacity(), spec.plan(), spec.geometryHash(), spec.styleHash(),
+                    spec.bottomElevationMetres());
+            }
+            out.put(e.getKey(), spec);
         }
         return out;
     }
@@ -86,24 +153,29 @@ public final class ShapePlanBuilder
         for (AirspaceFeature f : layer.features())
         {
             ShapePlan plan = AltitudeRenderPolicy.plan(f.limits(), s);
-            String baseName = f.name() != null && !f.name().isBlank()
-                ? f.name()
-                : layer.zoneName() + (f.type() != null ? " " + f.type() : "") + " #" + (f.featureIndex() + 1);
-            String description = baseName + " — " + AltitudeDisplay.full(f.limits(), unit);
-            String remarks = "Layer: " + layer.zoneName() + " (" + layer.zoneType() + ", id " + layer.id() + ")\n"
-                + "Limits: " + AltitudeDisplay.detail(f.limits(), unit);
+            SkyMetadata meta = f.metadata() == null ? SkyMetadata.EMPTY : f.metadata();
+            String baseName = meta.identifier() != null ? meta.identifier()
+                : (f.name() != null && !f.name().isBlank()
+                    ? f.name()
+                    : layer.zoneName() + " #" + (f.featureIndex() + 1));
+            String rawType = f.type() != null && !f.type().isBlank() ? f.type()
+                : (meta.type() != null ? meta.type() : layer.zoneName());
+            String description = describe(baseName, meta, rawType, f.limits(), unit);
+            String remarks = AirspaceDisplay.buildRemarks(rawType, f.limits(), meta,
+                "Static " + layer.zoneName() + " layer");
             int opacity = (int) Math.round(fillOpacity * 100.0);
             Color lineColor = withAlpha(stroke, strokeOpacity);
             int part = 0;
             for (PolygonGeometry poly : f.polygons())
             {
                 String key = "st:" + layer.id() + ":" + f.featureIndex() + ":" + part;
+                String displayName = part == 0 ? baseName : baseName + " #" + (part + 1);
                 String geoHash = GeoMath.geometryHash(List.of(poly));
-                ShapeSpec spec = new ShapeSpec(key, baseName, description, remarks, false,
+                ShapeSpec spec = new ShapeSpec(key, displayName, description, remarks, false,
                     poly.rings(), null, lineColor, fill, lineWidth, opacity, plan, geoHash,
-                    styleHash(baseName, description, remarks, lineColor, fill, lineWidth, opacity, false));
+                    styleHash(displayName, description, remarks, lineColor, fill, lineWidth, opacity, false));
                 out.put(key, spec);
-                addOptionalParts(out, key, baseName, description, remarks, poly, lineColor, fill, lineWidth,
+                addOptionalParts(out, key, displayName, description, remarks, poly, lineColor, fill, lineWidth,
                     plan, geoHash, true);
                 part++;
             }
@@ -111,12 +183,13 @@ public final class ShapePlanBuilder
             for (List<LatLon> line : f.lines())
             {
                 String key = "sl:" + layer.id() + ":" + f.featureIndex() + ":" + part;
+                String displayName = part == 0 ? baseName : baseName + " #" + (part + 1);
                 String geoHash = GeoMath.geometryHashLines(List.of(line));
                 ShapePlan linePlan = new ShapePlan(plan.mode(), plan.topElevationMetres(), false, 0.0,
                     null, false, false);
-                ShapeSpec spec = new ShapeSpec(key, baseName, description, remarks, true,
+                ShapeSpec spec = new ShapeSpec(key, displayName, description, remarks, true,
                     List.of(), line, lineColor, new Color(0, 0, 0, 0), lineWidth, 100, linePlan, geoHash,
-                    styleHash(baseName, description, remarks, lineColor, new Color(0, 0, 0, 0), lineWidth, 100, true));
+                    styleHash(displayName, description, remarks, lineColor, new Color(0, 0, 0, 0), lineWidth, 100, true));
                 out.put(key, spec);
                 part++;
             }
@@ -133,21 +206,13 @@ public final class ShapePlanBuilder
         double strokeOpacity = clamp01(zone.strokeOpacity() == null ? 1.0 : zone.strokeOpacity());
         double fillOpacity = clamp01(zone.fillOpacity() == null ? 0.18 : zone.fillOpacity());
         double lineWidth = clampWidth(zone.strokeWeight() == null ? 2.5 : zone.strokeWeight());
-        String baseName = zone.designator() != null && !zone.designator().isBlank()
-            ? zone.designator() + (zone.type() != null ? " (" + zone.type() + ")" : "")
-            : zone.identity();
-        String source = switch (zone.endpointKind())
-        {
-            case PollingCoordinator.KIND_AIPSUP -> "AIP SUP (active)";
-            case PollingCoordinator.KIND_NOTAM -> "Active R/D (NOTAM/AUP)";
-            case PollingCoordinator.KIND_DYN8 -> "AUP/UUP FBZ";
-            case PollingCoordinator.KIND_DYN10 -> "AUP/UUP TRA";
-            case PollingCoordinator.KIND_DYN11 -> "AUP/UUP TSA";
-            case PollingCoordinator.KIND_DYN12 -> "AUP/UUP CBA";
-            default -> "Active zone";
-        };
-        String description = baseName + " — " + AltitudeDisplay.full(zone.limits(), unit);
-        String remarks = "Source: " + source + "\nLimits: " + AltitudeDisplay.detail(zone.limits(), unit);
+        SkyMetadata meta = zone.metadata() == null ? SkyMetadata.EMPTY : zone.metadata();
+        String baseName = zoneDisplayName(zone, meta);
+        String rawType = zone.type() != null && !zone.type().isBlank() ? zone.type()
+            : (meta.type() != null ? meta.type() : null);
+        String description = describe(baseName, meta, rawType, zone.limits(), unit);
+        String remarks = AirspaceDisplay.buildRemarks(rawType, zone.limits(), meta,
+            AirspaceDisplay.sourceLabel(zone.endpointKind()));
         String safeBase = sanitizeKey(zone.key());
         int opacity = (int) Math.round(fillOpacity * 100.0);
         Color lineColor = withAlpha(stroke, strokeOpacity);
@@ -155,15 +220,65 @@ public final class ShapePlanBuilder
         for (PolygonGeometry poly : zone.polygons())
         {
             String key = part == 0 ? safeBase : safeBase + ":" + part;
+            String displayName = part == 0 ? baseName : baseName + " #" + (part + 1);
             String geoHash = GeoMath.geometryHash(List.of(poly));
-            ShapeSpec spec = new ShapeSpec(key, baseName, description, remarks, false,
+            ShapeSpec spec = new ShapeSpec(key, displayName, description, remarks, false,
                 poly.rings(), null, lineColor, fill, lineWidth, opacity, plan, geoHash,
-                styleHash(baseName, description, remarks, lineColor, fill, lineWidth, opacity, false));
+                styleHash(displayName, description, remarks, lineColor, fill, lineWidth, opacity, false));
             out.put(key, spec);
-            addOptionalParts(out, key, baseName, description, remarks, poly, lineColor, fill, lineWidth,
+            addOptionalParts(out, key, displayName, description, remarks, poly, lineColor, fill, lineWidth,
                 plan, geoHash, false);
             part++;
         }
+    }
+
+    private static String zoneDisplayName(Zone zone, SkyMetadata meta)
+    {
+        if (zone.designator() != null && !zone.designator().isBlank())
+        {
+            return zone.designator().trim();
+        }
+        if (meta.identifier() != null && !meta.identifier().isBlank())
+        {
+            return meta.identifier().trim();
+        }
+        String identity = zone.identity();
+        if (identity == null || identity.isBlank())
+        {
+            return zone.id() != null ? "Zone " + zone.id() : "Zone";
+        }
+        String trimmed = identity.trim();
+        String type = zone.type() == null ? "" : zone.type().trim();
+        if (!type.isEmpty() && trimmed.startsWith(type + ":"))
+        {
+            String rest = trimmed.substring(type.length() + 1);
+            if (!rest.isBlank())
+            {
+                return rest;
+            }
+        }
+        if (trimmed.startsWith("id:"))
+        {
+            String rest = trimmed.substring(3);
+            return rest.isBlank() ? "Zone" : "Zone " + rest;
+        }
+        return trimmed;
+    }
+
+    private static String describe(String baseName, SkyMetadata meta, String rawType,
+                                   VerticalLimits limits, String unit)
+    {
+        StringBuilder sb = new StringBuilder(baseName);
+        if (meta != null && meta.name() != null && !meta.name().equalsIgnoreCase(baseName))
+        {
+            sb.append(' ').append(meta.name());
+        }
+        if (rawType != null && !rawType.isBlank())
+        {
+            sb.append(" — ").append(AirspaceDisplay.typeWithCode(rawType));
+        }
+        sb.append(" — ").append(AltitudeDisplay.full(limits, unit));
+        return sb.toString();
     }
 
     // ------------------------------------------------------------------ NOTAMs
@@ -178,11 +293,13 @@ public final class ShapePlanBuilder
         Color stroke = new Color(0xe0, 0x5a, 0x2b);
         Color fill = new Color(0xe0, 0x5a, 0x2b);
         double lineWidth = 2.5;
-        String baseName = "NOTAM " + notam.notamno();
-        String description = baseName + (notam.qCode() != null ? " (" + notam.qCode() + ")" : "")
+        String baseName = notam.shortNumber() != null && !notam.shortNumber().isBlank()
+            ? notam.shortNumber() : notam.notamno();
+        String description = baseName + " — NOTAM"
+            + (notam.qCode() != null ? " (" + notam.qCode() + ")" : "")
             + " — " + AltitudeDisplay.full(notam.limits(), unit);
         StringBuilder remarks = new StringBuilder();
-        remarks.append("NOTAM ").append(notam.notamno()).append('\n');
+        remarks.append("NOTAM: ").append(notam.notamno()).append('\n');
         if (notam.formatted() != null)
         {
             remarks.append(notam.formatted()).append('\n');
@@ -193,6 +310,8 @@ public final class ShapePlanBuilder
         }
         remarks.append("F: ").append(notam.fRaw() == null ? "—" : notam.fRaw())
             .append("  G: ").append(notam.gRaw() == null ? "—" : notam.gRaw()).append('\n');
+        remarks.append("Lower limit: ").append(AirspaceDisplay.lowerLimit(notam.limits())).append('\n');
+        remarks.append("Upper limit: ").append(AirspaceDisplay.upperLimit(notam.limits())).append('\n');
         remarks.append("Limits: ").append(AltitudeDisplay.detail(notam.limits(), unit));
         String safeBase = "nt:" + sanitizeKey(notam.notamno());
         String geoHash = GeoMath.geometryHash(List.of(notam.circlePolygon()));

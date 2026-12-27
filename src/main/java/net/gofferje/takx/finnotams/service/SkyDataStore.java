@@ -4,6 +4,7 @@ import net.gofferje.takx.finnotams.model.AirspaceFeature;
 import net.gofferje.takx.finnotams.model.AirspaceLayer;
 import net.gofferje.takx.finnotams.model.EndpointStatus;
 import net.gofferje.takx.finnotams.model.Notam;
+import net.gofferje.takx.finnotams.model.SkyMetadata;
 import net.gofferje.takx.finnotams.model.Snapshot;
 import net.gofferje.takx.finnotams.model.VerticalLimits;
 import net.gofferje.takx.finnotams.model.Zone;
@@ -94,8 +95,9 @@ public class SkyDataStore
         }
     }
 
-    /** Updates the limits of one static feature without notifying listeners (call {@link #notifyChanged()} to publish). */
-    public boolean updateStaticLimits(int layerId, int featureIndex, VerticalLimits limits)
+    /** Updates limits and metadata of one static feature (notifies only on explicit {@link #notifyChanged()}). */
+    public boolean updateStaticDetails(int layerId, int featureIndex, VerticalLimits limits,
+                                       SkyMetadata metadata)
     {
         synchronized (lock)
         {
@@ -111,8 +113,16 @@ public class SkyDataStore
                 AirspaceFeature f = features.get(i);
                 if (f.featureIndex() == featureIndex)
                 {
-                    features.set(i, f.withLimits(limits));
-                    changed = true;
+                    VerticalLimits mergedLimits = limits == null || limits.isUnknown()
+                        ? f.limits() : limits;
+                    SkyMetadata mergedMeta = metadata == null
+                        ? f.metadata() : metadata.prefer(f.metadata());
+                    AirspaceFeature updated = f.withDetails(mergedLimits, mergedMeta);
+                    if (!updated.equals(f))
+                    {
+                        features.set(i, updated);
+                        changed = true;
+                    }
                     break;
                 }
             }
@@ -125,7 +135,14 @@ public class SkyDataStore
         }
     }
 
-    public boolean updateZoneLimits(String zoneKey, VerticalLimits limits)
+    /** Backwards-compatible limits-only static update. */
+    public boolean updateStaticLimits(int layerId, int featureIndex, VerticalLimits limits)
+    {
+        return updateStaticDetails(layerId, featureIndex, limits, SkyMetadata.EMPTY);
+    }
+
+    /** Updates limits and metadata of an active zone identified by {@link Zone#key()}. */
+    public boolean updateZoneDetails(String zoneKey, VerticalLimits limits, SkyMetadata metadata)
     {
         synchronized (lock)
         {
@@ -135,8 +152,16 @@ public class SkyDataStore
             {
                 if (z.key().equals(zoneKey))
                 {
-                    updated.add(z.withLimits(limits));
-                    changed = true;
+                    VerticalLimits mergedLimits = limits == null || limits.isUnknown()
+                        ? z.limits() : limits;
+                    SkyMetadata mergedMeta = metadata == null
+                        ? z.metadata() : metadata.prefer(z.metadata());
+                    Zone replacement = z.withDetails(mergedLimits, mergedMeta);
+                    if (!replacement.equals(z))
+                    {
+                        changed = true;
+                    }
+                    updated.add(replacement);
                 }
                 else
                 {
@@ -150,6 +175,12 @@ public class SkyDataStore
             }
             return changed;
         }
+    }
+
+    /** Backwards-compatible limits-only zone update. */
+    public boolean updateZoneLimits(String zoneKey, VerticalLimits limits)
+    {
+        return updateZoneDetails(zoneKey, limits, SkyMetadata.EMPTY);
     }
 
     public Map<String, EndpointStatus> statuses()

@@ -254,6 +254,7 @@ class AltitudeResolverTest
         e.upperRef = "FL_STD";
         e.source = "detailbypoint";
         e.geometryHash = "gh";
+        e.metadataVersion = LimitCache.METADATA_VERSION;
         PolygonGeometry poly = square(60.0, 24.0, 0.1);
         AirspaceFeature f = new AirspaceFeature(75, 0, null, "R", List.of(poly), List.of(),
             VerticalLimits.unknown(), "gh");
