@@ -7,7 +7,15 @@ import javax.sound.sampled.AudioFormat;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class AlertSoundPlayerTest
 {
@@ -78,5 +86,73 @@ class AlertSoundPlayerTest
         assertThat(low.length).isLessThan(high.length);
         assertThat(low.length).isEqualTo(Math.round(8000f * 0.42f) * 2);
         assertThat(high.length).isEqualTo(Math.round(44100f * 0.42f) * 2);
+    }
+
+    @Test
+    void selectedFileUsesDesktopAudioBeforeJavaSound(@TempDir Path dir) throws Exception
+    {
+        Path sound = dir.resolve("alert.wav");
+        Files.write(sound, new byte[] {1, 2, 3, 4});
+        AlertSoundPlayer.AudioOutput desktop = mock(AlertSoundPlayer.AudioOutput.class);
+        AlertSoundPlayer.AudioOutput javaSound = mock(AlertSoundPlayer.AudioOutput.class);
+        when(desktop.playFile(sound.toString())).thenReturn(true);
+        AlertSoundPlayer player = new AlertSoundPlayer(List.of(desktop, javaSound));
+        try
+        {
+            player.playNow(sound.toString());
+        }
+        finally
+        {
+            player.close();
+        }
+
+        verify(desktop).playFile(sound.toString());
+        verifyNoInteractions(javaSound);
+    }
+
+    @Test
+    void unplayableFileFallsBackToDesktopChime(@TempDir Path dir) throws Exception
+    {
+        Path sound = dir.resolve("alert.wav");
+        Files.write(sound, new byte[] {1, 2, 3, 4});
+        AlertSoundPlayer.AudioOutput desktop = mock(AlertSoundPlayer.AudioOutput.class);
+        AlertSoundPlayer.AudioOutput javaSound = mock(AlertSoundPlayer.AudioOutput.class);
+        when(desktop.playFile(sound.toString())).thenReturn(false);
+        when(javaSound.playFile(sound.toString())).thenReturn(false);
+        when(desktop.playPcm(any(AudioFormat.class), any(byte[].class))).thenReturn(true);
+        AlertSoundPlayer player = new AlertSoundPlayer(List.of(desktop, javaSound));
+        try
+        {
+            player.playNow(sound.toString());
+        }
+        finally
+        {
+            player.close();
+        }
+
+        verify(desktop).playPcm(any(AudioFormat.class), any(byte[].class));
+        verify(javaSound, never()).playPcm(any(AudioFormat.class), any(byte[].class));
+    }
+
+    @Test
+    void builtInChimeFallsBackToJavaSoundWhenDesktopAudioIsUnavailable()
+    {
+        AlertSoundPlayer.AudioOutput desktop = mock(AlertSoundPlayer.AudioOutput.class);
+        AlertSoundPlayer.AudioOutput javaSound = mock(AlertSoundPlayer.AudioOutput.class);
+        when(desktop.playPcm(any(AudioFormat.class), any(byte[].class))).thenReturn(false);
+        when(javaSound.playPcm(any(AudioFormat.class), any(byte[].class))).thenReturn(true);
+        AlertSoundPlayer player = new AlertSoundPlayer(List.of(desktop, javaSound));
+        try
+        {
+            player.playNow(null);
+        }
+        finally
+        {
+            player.close();
+        }
+
+        verify(desktop).playPcm(any(AudioFormat.class), any(byte[].class));
+        verify(javaSound).playPcm(any(AudioFormat.class), any(byte[].class));
+        verify(desktop, never()).playFile(any(String.class));
     }
 }

@@ -125,7 +125,7 @@ or the settings dialog.
 ```
 
 The build writes `build/libs/plugin.finnotams-<version>.jar` (development builds are versioned
-`0.1.0-SNAPSHOT`; `-Prelease -Pfinal` builds the release version from `projectVersion.txt`) and copies
+`0.1.1-SNAPSHOT`; `-Prelease -Pfinal` builds the release version from `projectVersion.txt`) and copies
 it into `/opt/TAKX/plugins`. The jar contains only the plugin classes and
 resources; TAKX, TAK kernel, WorldWind and Jackson are **not** bundled (Jackson is referenced through
 `@LibraryDependency`; the jar must not contain `gov/takx/**`, `gov/tak/**`, `gov/nasa/**` or
@@ -137,7 +137,7 @@ updates begin; acknowledge it to persist the confirmation and continue.
 ### Versioning and releases
 
 FinNOTAM uses semantic versioning (`MAJOR.MINOR.PATCH`) stored in
-[`projectVersion.txt`](projectVersion.txt); the current version is `0.1.0`. Release builds use Gradle's
+[`projectVersion.txt`](projectVersion.txt); the current version is `0.1.1`. Release builds use Gradle's
 `-Prelease -Pfinal` flags (which require a clean git working tree). Bump the version before
 committing/releasing (PATCH for fixes, MINOR for backward-compatible features/settings, MAJOR for
 breaking changes) and update the README version reference.
@@ -166,7 +166,8 @@ Open the settings dialog from the FinNOTAM panel (gear button):
   appears", separate **Show TAKX notification** (TAKX toast) and **Play alert sound** toggles, an
   optional **Sound file** selector (`alertSoundFile`; WAV/AIFF/AU via file chooser, with Clear to
   return to the built-in two-tone chime; falls back to the chime/system beep if the file is missing
-  or unplayable), and per-type checkboxes for what triggers an alert:
+  or unplayable), and per-type checkboxes for what triggers an alert. On Linux, audio uses the
+  PulseAudio/PipeWire default sink through `paplay` when available, with Java Sound as fallback:
   - Active R/D/P (NOTAM/AUP)
   - AIP SUP temporary zones
   - AUP/UUP TRA, TSA, CBA, FBZ
@@ -204,7 +205,7 @@ zones), Eurocontrol NMB2B (AUP/UUP). FinNOTAM is not affiliated with or endorsed
 organisations. Fintraffic Sky API is used politely (descriptive User-Agent, conditional requests,
 caching, conservative polling intervals).
 
-Author: Stefan Gofferje · © 2026 · Plugin family `net.gofferje.takx.finnotams` · version 0.1.0
+Author: Stefan Gofferje · © 2026 · Plugin family `net.gofferje.takx.finnotams` · version 0.1.1
 
 ## License
 

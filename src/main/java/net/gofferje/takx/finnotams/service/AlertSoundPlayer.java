@@ -9,6 +9,7 @@ import javax.sound.sampled.AudioSystem;
 import javax.sound.sampled.SourceDataLine;
 import java.awt.Toolkit;
 import java.io.File;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -16,8 +17,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Plays an optional user-selected audio file, or a short generated two-tone chime when no file is
- * configured (or the file cannot be played), on a daemon thread. Falls back to the system beep if
- * no audio line is available.
+ * configured (or the file cannot be played), on a daemon thread. Prefers the Linux desktop's
+ * default audio sink, then Java Sound, and finally the system beep when no output is available.
  */
 public final class AlertSoundPlayer
 {
@@ -25,10 +26,39 @@ public final class AlertSoundPlayer
     private static final float SAMPLE_RATE = 22050f;
     private static final AtomicInteger THREAD_COUNTER = new AtomicInteger();
 
+    interface AudioOutput
+    {
+        boolean playFile(String path);
+
+        boolean playPcm(AudioFormat format, byte[] pcm);
+    }
+
+    private static final class JavaSoundOutput implements AudioOutput
+    {
+        @Override
+        public boolean playFile(String path)
+        {
+            return AlertSoundPlayer.playFile(path);
+        }
+
+        @Override
+        public boolean playPcm(AudioFormat format, byte[] pcm)
+        {
+            return AlertSoundPlayer.playPcm(format, pcm);
+        }
+    }
+
     private final ExecutorService executor;
+    private final List<AudioOutput> outputs;
 
     public AlertSoundPlayer()
     {
+        this(List.of(new PulseAudioPlayer(), new JavaSoundOutput()));
+    }
+
+    AlertSoundPlayer(List<AudioOutput> outputs)
+    {
+        this.outputs = List.copyOf(outputs);
         executor = Executors.newSingleThreadExecutor(r ->
         {
             Thread thread = new Thread(r, "FinNOTAM-alert-sound-" + THREAD_COUNTER.incrementAndGet());
@@ -59,56 +89,81 @@ public final class AlertSoundPlayer
         }
     }
 
-    private void playNow(String soundFile)
+    void playNow(String soundFile)
     {
-        if (soundFile != null && !soundFile.isBlank())
+        String selectedFile = soundFile == null ? "" : soundFile.trim();
+        if (isUsableAudioFile(selectedFile))
+        {
+            for (AudioOutput output : outputs)
+            {
+                try
+                {
+                    if (output.playFile(selectedFile))
+                    {
+                        return;
+                    }
+                }
+                catch (Throwable t)
+                {
+                    LOG.debug("Alert sound file '{}' failed on {}: {}", selectedFile,
+                        output.getClass().getSimpleName(), t.toString());
+                }
+            }
+            LOG.debug("Alert sound file '{}' could not be played, using built-in chime", selectedFile);
+        }
+
+        AudioFormat format = new AudioFormat(SAMPLE_RATE, 16, 1, true, false);
+        byte[] pcm = generateChime(format);
+        for (AudioOutput output : outputs)
         {
             try
             {
-                if (playFile(soundFile.trim()))
+                if (output.playPcm(format, pcm))
                 {
                     return;
                 }
-                LOG.debug("Alert sound file '{}' could not be played, using built-in chime", soundFile);
             }
             catch (Throwable t)
             {
-                LOG.debug("Alert sound file '{}' failed ({}), using built-in chime", soundFile, t.toString());
+                LOG.debug("Built-in chime failed on {}: {}", output.getClass().getSimpleName(), t.toString());
             }
         }
+
+        LOG.warn("Alert sound playback failed on all audio outputs, falling back to system beep");
         try
         {
-            AudioFormat format = new AudioFormat(SAMPLE_RATE, 16, 1, true, false);
-            byte[] pcm = generateChime(format);
-            try (SourceDataLine line = AudioSystem.getSourceDataLine(format))
+            Toolkit.getDefaultToolkit().beep();
+        }
+        catch (Throwable beepError)
+        {
+            LOG.debug("System beep failed: {}", beepError.toString());
+        }
+    }
+
+    private static boolean playPcm(AudioFormat format, byte[] pcm)
+    {
+        try (SourceDataLine line = AudioSystem.getSourceDataLine(format))
+        {
+            line.open(format, 4096);
+            line.start();
+            int offset = 0;
+            while (offset < pcm.length)
             {
-                line.open(format, 4096);
-                line.start();
-                int offset = 0;
-                while (offset < pcm.length)
+                int written = line.write(pcm, offset, pcm.length - offset);
+                if (written <= 0)
                 {
-                    int written = line.write(pcm, offset, pcm.length - offset);
-                    if (written <= 0)
-                    {
-                        break;
-                    }
-                    offset += written;
+                    break;
                 }
-                line.drain();
-                line.stop();
+                offset += written;
             }
+            line.drain();
+            line.stop();
+            return true;
         }
         catch (Throwable t)
         {
-            LOG.warn("Alert sound playback failed ({}), falling back to system beep", t.toString());
-            try
-            {
-                Toolkit.getDefaultToolkit().beep();
-            }
-            catch (Throwable beepError)
-            {
-                LOG.debug("System beep failed: {}", beepError.toString());
-            }
+            LOG.debug("Java Sound PCM playback failed: {}", t.toString());
+            return false;
         }
     }
 
