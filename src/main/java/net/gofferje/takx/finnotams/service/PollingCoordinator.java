@@ -51,6 +51,9 @@ public class PollingCoordinator
     public static final String KIND_DYN10 = "dyn10";
     public static final String KIND_DYN11 = "dyn11";
     public static final String KIND_DYN12 = "dyn12";
+    /** Prefix for synthetic list entries derived from visible static layer features. */
+    public static final String KIND_STATIC_PREFIX = "static:";
+    public static final int PROHIBITED_LAYER_ID = 74;
     public static final List<String> ZONE_KINDS = List.of(KIND_NOTAM, KIND_AIPSUP, KIND_DYN8, KIND_DYN10, KIND_DYN11, KIND_DYN12);
 
     private static final Set<Integer> UAS_LAYER_IDS = Set.of(3, 4, 5, 78);
@@ -656,6 +659,19 @@ public class PollingCoordinator
             || (layer.zoneType() != null && layer.zoneType().toLowerCase(java.util.Locale.ROOT).contains("uas"));
     }
 
+    /** Synthetic source kind for a static layer: {@code static:<layerName>}. */
+    public static String staticKind(String layerName)
+    {
+        return KIND_STATIC_PREFIX + (layerName == null ? "" : layerName.trim());
+    }
+
+    /** True for synthetic active-zone-list entries derived from static layer features. */
+    public static boolean isStaticZone(Zone zone)
+    {
+        return zone != null && zone.endpointKind() != null
+            && zone.endpointKind().startsWith(KIND_STATIC_PREFIX);
+    }
+
     // ------------------------------------------------------------------ dynamic zones
 
     private void safeDynamicTick()
@@ -803,7 +819,7 @@ public class PollingCoordinator
         List<Zone> tasks = new ArrayList<>();
         for (Zone z : store.snapshot().activeZones())
         {
-            if (z.polygons().isEmpty())
+            if (isStaticZone(z) || z.polygons().isEmpty())
             {
                 continue;
             }

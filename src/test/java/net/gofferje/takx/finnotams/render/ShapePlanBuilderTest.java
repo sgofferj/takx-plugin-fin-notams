@@ -11,6 +11,7 @@ import net.gofferje.takx.finnotams.model.Snapshot;
 import net.gofferje.takx.finnotams.model.VerticalLimits;
 import net.gofferje.takx.finnotams.model.Zone;
 import net.gofferje.takx.finnotams.parse.AltitudeParser;
+import net.gofferje.takx.finnotams.service.PollingCoordinator;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -164,5 +165,23 @@ class ShapePlanBuilderTest
         assertThat(ShapePlanBuilder.parseHex("not-a-color", java.awt.Color.BLACK))
             .isEqualTo(java.awt.Color.BLACK);
         assertThat(ShapePlanBuilder.defaultColor("EFR35", "R", "notam").getRed()).isGreaterThan(150);
+    }
+    @Test
+    void permanentProhibitedAreasRenderViaStaticLayerOnlyAndMapToListShapeKey()
+    {
+        SkyMetadata meta = new SkyMetadata("LOVIISA", "EFP10", "P", "NUCLEAR", "H24", null, null, null);
+        VerticalLimits limits = AltitudeParser.fromTextPair("GND", "65 FL", "detailbypoint");
+        AirspaceFeature feature = new AirspaceFeature(74, 6, null, null, List.of(POLY), List.of(),
+            limits, meta, "hash-p10");
+        AirspaceLayer pLayer = new AirspaceLayer(74, "P", "Airspace", false, "#cf2020", "#cf2020",
+            1.0, 0.15, 2.0, List.of(feature));
+        Zone synthetic = new Zone(PollingCoordinator.staticKind("P"), "EFP10", "EFP10", "P", 6L, 74,
+            List.of(POLY), "#cf2020", "#cf2020", 1.0, 0.15, 2.0, limits, meta);
+        Snapshot snap = new Snapshot(Map.of(74, pLayer), List.of(synthetic), List.of());
+
+        Map<String, ShapeSpec> specs = ShapePlanBuilder.build(snap, new AppSettings(), "METERS");
+        assertThat(specs).containsKey("st:74:6:0");
+        assertThat(specs.keySet()).noneMatch(k -> k.contains(PollingCoordinator.staticKind("P")));
+        assertThat(ShapePlanBuilder.shapeKeyForZone(synthetic)).isEqualTo("st:74:6:0");
     }
 }

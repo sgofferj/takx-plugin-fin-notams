@@ -44,9 +44,12 @@ temporary zones) and EFIN NOTAMs on the TAKX 3D map.
   optionally FIR, CTR, TMA, CTA, CTA/TMA Delegated, RMZ, FIZ, SECTOR, ADIZ, Åland RAS and other
   miscellaneous layers.
 - **Dynamic active zones**: R/D/P activated by NOTAM or AUP, AUP/UUP areas (TRA/TSA/CBA/FBZ), and AIP
-  SUP temporary zones, polled on a configurable interval.
-- **NOTAMs**: EFIN NOTAMs (Q-code / F–G limits / circle geometry) polled on a configurable interval
-  and sorted by valid-from (soonest first, entries without a start time last).
+  SUP temporary zones, polled on a configurable interval. Permanently active static Prohibited Areas
+  (P layer, e.g. EFP10 LOVIISA) and all other visible static-layer features are included in the
+  Active zones list as well.
+- **NOTAMs**: EFIN NOTAMs (Q-code / F–G limits / circle geometry) polled on a configurable interval;
+  by default sorted by valid-from (soonest first, entries without a start time last), with clickable
+  column-header sorting available.
 - **Vertical limits and airspace metadata**: raw ft/FL plus converted values in the TAKX default
   altitude unit (`altitudeUnits` user preference; metric if unavailable). `UNL`/unknown zones stay
   flat. `detailbypoint`, `aupdetails` and AIP SUP detail responses enrich static features and active
@@ -60,11 +63,18 @@ temporary zones) and EFIN NOTAMs on the TAKX 3D map.
   vertical corner outlines.
 - **Layer tree + tables**: static layers and dynamic/active layers (R, D, temporary other/restricted,
   TSA, TRA, CBA, FBZ, …) with active counts and a NOTAM toggle; per-layer colours, active-zone and
-  NOTAM tables, filters, details (UTC + Europe/Helsinki local time, DST-aware) and "go to" on the map.
+  NOTAM tables, filters, details (UTC + Europe/Helsinki local time, DST-aware), selecting a row
+  highlights the corresponding shape on the map, and "go to" centers it. Table column headers are
+  clickable to sort ascending/descending using natural order (`EFR99` before `EFR100`). The Active zones table
+  mirrors everything drawn on the map under the current settings: active dynamic zones plus all
+  features from visible static layers (including permanently active Prohibited Areas such as
+  EFP10 LOVIISA, UAS zones, etc.); NOTAMs are listed in their own tab.
 - **New-object alerts** (optional): TAKX notification and/or a selected audio file (or built-in
   chime) when a newly appearing active zone, NOTAM or static airspace feature matches the selected
   object types. Existing objects at plugin start only establish a baseline; a short startup grace
-  suppresses the initial data load.
+  suppresses the initial data load. Active zones are tracked by designator/type/geometry so
+  regenerated API row ids, reordered responses or shared designators (e.g. BVLOS) do not trigger
+  false alerts.
 - **No CoT / TAK Server sharing** — map display only.
 
 ## Default layers
@@ -125,7 +135,7 @@ or the settings dialog.
 ```
 
 The build writes `build/libs/plugin.finnotams-<version>.jar` (development builds are versioned
-`0.1.1-SNAPSHOT`; `-Prelease -Pfinal` builds the release version from `projectVersion.txt`) and copies
+`0.1.2-SNAPSHOT`; `-Prelease -Pfinal` builds the release version from `projectVersion.txt`) and copies
 it into `/opt/TAKX/plugins`. The jar contains only the plugin classes and
 resources; TAKX, TAK kernel, WorldWind and Jackson are **not** bundled (Jackson is referenced through
 `@LibraryDependency`; the jar must not contain `gov/takx/**`, `gov/tak/**`, `gov/nasa/**` or
@@ -137,7 +147,7 @@ updates begin; acknowledge it to persist the confirmation and continue.
 ### Versioning and releases
 
 FinNOTAM uses semantic versioning (`MAJOR.MINOR.PATCH`) stored in
-[`projectVersion.txt`](projectVersion.txt); the current version is `0.1.1`. Release builds use Gradle's
+[`projectVersion.txt`](projectVersion.txt); the current version is `0.1.2`. Release builds use Gradle's
 `-Prelease -Pfinal` flags (which require a clean git working tree). Bump the version before
 committing/releasing (PATCH for fixes, MINOR for backward-compatible features/settings, MAJOR for
 breaking changes) and update the README version reference.
@@ -191,9 +201,10 @@ src/main/java/net/gofferje/takx/finnotams/
   model/                    Airspace, zone, NOTAM, settings, snapshot models
   parse/                    Sky envelope, GeoJSON, zone, NOTAM, altitude, coordinate parsers
   geo/                      circle approximation, area, containment, hashes
-  format/                   altitude/unit and UTC/local time display
+  format/                   altitude/unit, display labels, UTC/local time, natural table order
   render/                   altitude policy, shape plan builder, reconciler, EDT renderer
-  service/                  caches, polling coordinator, altitude resolver, settings codec
+  service/                  caches, polling coordinator, active-zone list builder, alert tracker,
+                            altitude resolver, settings codec
   ui/                       panel, settings dialog, first-run disclaimer
 src/test/                   JUnit 5 tests + live API fixtures
 ```
@@ -205,7 +216,7 @@ zones), Eurocontrol NMB2B (AUP/UUP). FinNOTAM is not affiliated with or endorsed
 organisations. Fintraffic Sky API is used politely (descriptive User-Agent, conditional requests,
 caching, conservative polling intervals).
 
-Author: Stefan Gofferje · © 2026 · Plugin family `net.gofferje.takx.finnotams` · version 0.1.1
+Author: Stefan Gofferje · © 2026 · Plugin family `net.gofferje.takx.finnotams` · version 0.1.2
 
 ## License
 

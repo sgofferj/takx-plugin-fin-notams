@@ -89,6 +89,7 @@ public class ShapeRenderer
     private boolean orphansCleaned;
     private Consumer<Integer> progressListener;
     private volatile boolean active = true;
+    private String pendingSelectionKey;
 
     public ShapeRenderer(IAppPluginDelegate delegate, SkyDataStore store,
                          Supplier<AppSettings> settingsSupplier, Supplier<String> altitudeUnitSupplier)
@@ -322,6 +323,11 @@ public class ShapeRenderer
                 if (obj != null)
                 {
                     rendered.put(key, new Entry(obj, spec, true, shapeNameFor(spec)));
+                    if (key.equals(pendingSelectionKey))
+                    {
+                        pendingSelectionKey = null;
+                        selectRenderedMapObject(key, obj);
+                    }
                 }
             }
             catch (Exception ex)
@@ -631,6 +637,52 @@ public class ShapeRenderer
     {
         String name = ShapeReconciler.displayName(spec);
         return name == null || name.isBlank() ? spec.key() : name;
+    }
+
+    /** Selects (highlights) a rendered shape on the map; if it is still pending, selects it once created. */
+    public void selectShape(String key)
+    {
+        if (key == null || key.isBlank())
+        {
+            return;
+        }
+        Runnable r = () ->
+        {
+            Entry e = rendered.get(key);
+            if (e == null)
+            {
+                if (pending.containsKey(key))
+                {
+                    pendingSelectionKey = key;
+                }
+                return;
+            }
+            if (!e.visible)
+            {
+                return;
+            }
+            selectRenderedMapObject(key, e.object);
+        };
+        if (SwingUtilities.isEventDispatchThread())
+        {
+            r.run();
+        }
+        else
+        {
+            SwingUtilities.invokeLater(r);
+        }
+    }
+
+    private void selectRenderedMapObject(String key, IShapeMapObject<?> object)
+    {
+        try
+        {
+            delegate.selectMapObject(object.getKey());
+        }
+        catch (Exception ex)
+        {
+            LOG.debug("selectShape failed for {}: {}", key, ex.getMessage());
+        }
     }
 
     public void gotoShape(String key)

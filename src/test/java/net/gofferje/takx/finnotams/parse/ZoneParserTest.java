@@ -115,14 +115,41 @@ class ZoneParserTest
     }
 
     @Test
-    void duplicateIdentitiesAreDisambiguatedBySuffix() throws Exception
+    void identicalDuplicateRowsAreCollapsed() throws Exception
     {
         String json = """
             [{"id":1,"designator":"EFTSAN33","type":"TSA","coordinates":"60 24,60 25,61 25,60 24"},
              {"id":0,"designator":"EFTSAN33","type":"TSA","coordinates":"60 24,60 25,61 25,60 24"}]
             """;
         List<Zone> zones = ZoneParser.parseZones(mapper.readTree(json), "dyn11", false);
-        assertThat(zones).hasSize(2);
-        assertThat(zones.get(0).identity()).isNotEqualTo(zones.get(1).identity());
+        assertThat(zones).hasSize(1);
+        assertThat(zones.get(0).identity()).isEqualTo("TSA:EFTSAN33");
+    }
+
+    @Test
+    void sharedDesignatorsAreDisambiguatedStablyByGeometry() throws Exception
+    {
+        String jsonA = """
+            [{"id":100,"designator":"BVLOS","type":"Tempo Other","isactive":true,"isaupactive":true,
+              "coordinates":"60.0 25.0,60.0 25.1,60.1 25.1,60.0 25.0"},
+             {"id":200,"designator":"BVLOS","type":"Tempo Other","isactive":true,"isaupactive":true,
+              "coordinates":"61.0 25.0,61.0 25.1,61.1 25.1,61.0 25.0"}]
+            """;
+        // Same two areas, regenerated row ids and reversed response order.
+        String jsonB = """
+            [{"id":999,"designator":"BVLOS","type":"Tempo Other","isactive":true,"isaupactive":true,
+              "coordinates":"61.0 25.0,61.0 25.1,61.1 25.1,61.0 25.0"},
+             {"id":888,"designator":"BVLOS","type":"Tempo Other","isactive":true,"isaupactive":true,
+              "coordinates":"60.0 25.0,60.0 25.1,60.1 25.1,60.0 25.0"}]
+            """;
+        List<Zone> a = ZoneParser.parseZones(mapper.readTree(jsonA), "aipsup", true);
+        List<Zone> b = ZoneParser.parseZones(mapper.readTree(jsonB), "aipsup", true);
+        assertThat(a).hasSize(2);
+        assertThat(b).hasSize(2);
+        assertThat(a).extracting(Zone::identity).doesNotHaveDuplicates()
+            .allMatch(id -> id.startsWith("Tempo Other:BVLOS:"));
+        assertThat(b.stream().map(Zone::identity).collect(java.util.stream.Collectors.toSet()))
+            .containsExactlyInAnyOrderElementsOf(
+                a.stream().map(Zone::identity).collect(java.util.stream.Collectors.toSet()));
     }
 }

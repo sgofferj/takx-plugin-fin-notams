@@ -120,6 +120,11 @@ public final class AirspaceDisplay
         {
             return "—";
         }
+        if (endpointKind.startsWith(PollingCoordinator.KIND_STATIC_PREFIX))
+        {
+            String layer = endpointKind.substring(PollingCoordinator.KIND_STATIC_PREFIX.length()).trim();
+            return layer.isEmpty() ? "Static layer" : "Static " + layer + " layer";
+        }
         return switch (endpointKind)
         {
             case PollingCoordinator.KIND_AIPSUP -> "AIP SUP temporary area";

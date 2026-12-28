@@ -19,6 +19,9 @@ public interface PluginCallbacks
 
     void goToShape(String key);
 
+    /** Selects (highlights) the rendered shape with the given internal key, if present. */
+    void selectShape(String key);
+
     String altitudeUnit();
 
     PollingCoordinator coordinator();

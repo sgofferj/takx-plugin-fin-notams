@@ -556,6 +556,16 @@ public class FinNotamsAppPlugin extends AAppPlugin implements PluginCallbacks
     }
 
     @Override
+    public void selectShape(String key)
+    {
+        ShapeRenderer r = renderer;
+        if (r != null)
+        {
+            r.selectShape(key);
+        }
+    }
+
+    @Override
     public String altitudeUnit()
     {
         long now = System.currentTimeMillis();

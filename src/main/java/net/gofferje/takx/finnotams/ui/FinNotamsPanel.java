@@ -1,6 +1,7 @@
 package net.gofferje.takx.finnotams.ui;
 
 import net.gofferje.takx.finnotams.format.AirspaceDisplay;
+import net.gofferje.takx.finnotams.format.NaturalOrder;
 import net.gofferje.takx.finnotams.format.AltitudeDisplay;
 import net.gofferje.takx.finnotams.format.TimeDisplay;
 import net.gofferje.takx.finnotams.model.AirspaceLayer;
@@ -12,6 +13,7 @@ import net.gofferje.takx.finnotams.model.Snapshot;
 import net.gofferje.takx.finnotams.model.VerticalLimits;
 import net.gofferje.takx.finnotams.model.Zone;
 import net.gofferje.takx.finnotams.render.ShapePlanBuilder;
+import net.gofferje.takx.finnotams.service.ActiveZoneListBuilder;
 import net.gofferje.takx.finnotams.service.PollingCoordinator;
 
 import javax.swing.BorderFactory;
@@ -28,11 +30,14 @@ import javax.swing.JTable;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.JTree;
+import javax.swing.RowSorter;
+import javax.swing.SortOrder;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.table.AbstractTableModel;
+import javax.swing.table.TableRowSorter;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.tree.DefaultMutableTreeNode;
 import javax.swing.tree.DefaultTreeModel;
@@ -49,6 +54,7 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -82,6 +88,7 @@ public class FinNotamsPanel extends JPanel
 
     private final Timer statusTimer;
     private volatile Snapshot snapshot = Snapshot.empty();
+    private volatile int zoneRowCount;
 
     public FinNotamsPanel(PluginCallbacks cb)
     {
@@ -219,11 +226,13 @@ public class FinNotamsPanel extends JPanel
             }
         };
         configureTable(zoneTable);
+        zoneTable.getRowSorter().setSortKeys(List.of(new RowSorter.SortKey(0, SortOrder.ASCENDING)));
         zoneTable.getSelectionModel().addListSelectionListener(e ->
         {
             if (!e.getValueIsAdjusting())
             {
                 updateZoneDetail();
+                selectSelectedZoneOnMap();
             }
         });
         zoneFilter.setToolTipText("Filter zones by designator, type, source or limits");
@@ -292,6 +301,7 @@ public class FinNotamsPanel extends JPanel
             if (!e.getValueIsAdjusting())
             {
                 updateNotamDetail();
+                selectSelectedNotamOnMap();
             }
         });
         notamFilter.setToolTipText("Filter NOTAMs by number, Q-code, text or limits");
@@ -349,6 +359,16 @@ public class FinNotamsPanel extends JPanel
         table.setFillsViewportHeight(true);
         table.setRowHeight(22);
         table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+        TableRowSorter<AbstractTableModel> sorter =
+            new TableRowSorter<>((AbstractTableModel) table.getModel());
+        Comparator<Object> natural = (a, b) -> NaturalOrder.INSTANCE.compare(
+            a == null ? null : a.toString(), b == null ? null : b.toString());
+        for (int col = 0; col < table.getColumnCount(); col++)
+        {
+            sorter.setComparator(col, natural);
+        }
+        sorter.setSortsOnUpdates(true);
+        table.setRowSorter(sorter);
         table.setDefaultRenderer(Object.class, new DefaultTableCellRenderer()
         {
             @Override
@@ -373,7 +393,9 @@ public class FinNotamsPanel extends JPanel
         {
             return null;
         }
-        Object value = model.getValueAt(row, col);
+        int modelRow = table.convertRowIndexToModel(row);
+        int modelCol = table.convertColumnIndexToModel(col);
+        Object value = model.getValueAt(modelRow, modelCol);
         return value == null ? null : value.toString();
     }
 
@@ -384,7 +406,7 @@ public class FinNotamsPanel extends JPanel
     {
         this.snapshot = newSnapshot == null ? Snapshot.empty() : newSnapshot;
         updateLayerTree(this.snapshot);
-        zoneModel.setZones(this.snapshot.activeZones());
+        refreshZoneRows();
         notamModel.setNotams(this.snapshot.notams());
         updateZoneDetail();
         updateNotamDetail();
@@ -666,12 +688,30 @@ public class FinNotamsPanel extends JPanel
         notamDetail.setCaretPosition(0);
     }
 
+    private void selectSelectedZoneOnMap()
+    {
+        Zone z = selectedZone();
+        if (z != null)
+        {
+            cb.selectShape(ShapePlanBuilder.shapeKeyForZone(z));
+        }
+    }
+
+    private void selectSelectedNotamOnMap()
+    {
+        Notam n = selectedNotam();
+        if (n != null && n.hasGeometry())
+        {
+            cb.selectShape("nt:" + ShapePlanBuilder.sanitizeKey(n.notamno()));
+        }
+    }
+
     private void goToSelectedZone()
     {
         Zone z = selectedZone();
         if (z != null)
         {
-            cb.goToShape(ShapePlanBuilder.sanitizeKey(z.key()));
+            cb.goToShape(ShapePlanBuilder.shapeKeyForZone(z));
         }
     }
 
@@ -730,7 +770,7 @@ public class FinNotamsPanel extends JPanel
         statusLabel.setToolTipText(errors.isEmpty() ? null : String.join("; ", errors));
 
         StringBuilder counts = new StringBuilder();
-        counts.append("Zones: ").append(snap.activeZones().size())
+        counts.append("Zones: ").append(zoneRowCount)
             .append(" · NOTAMs: ").append(snap.notams().size())
             .append(" · pending shapes: ").append(cb.pendingShapes());
         int total = coord.staticEnrichTotal();
@@ -766,11 +806,21 @@ public class FinNotamsPanel extends JPanel
         super.removeNotify();
     }
 
-    /** Re-reads settings (e.g. after external changes) and repaints layer checkboxes. */
+    /** Re-reads settings (e.g. after external changes) and refreshes the layer list and tables. */
     public void refreshFromSettings()
     {
         updateLayerRendererState();
+        refreshZoneRows();
+        updateZoneDetail();
+        updateNotamDetail();
         updateStatus();
+    }
+
+    private void refreshZoneRows()
+    {
+        List<Zone> rows = ActiveZoneListBuilder.build(this.snapshot, cb.settings());
+        zoneRowCount = rows.size();
+        zoneModel.setZones(rows);
     }
 
     // ------------------------------------------------------------------ helper classes
@@ -780,6 +830,10 @@ public class FinNotamsPanel extends JPanel
         if (kind == null)
         {
             return "—";
+        }
+        if (kind.startsWith(PollingCoordinator.KIND_STATIC_PREFIX))
+        {
+            return AirspaceDisplay.sourceLabel(kind);
         }
         return switch (kind)
         {

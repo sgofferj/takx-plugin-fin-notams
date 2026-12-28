@@ -1,16 +1,21 @@
 package net.gofferje.takx.finnotams.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import net.gofferje.takx.finnotams.format.AirspaceDisplay;
 import net.gofferje.takx.finnotams.model.AirspaceFeature;
 import net.gofferje.takx.finnotams.model.AirspaceLayer;
 import net.gofferje.takx.finnotams.model.AppSettings;
+import net.gofferje.takx.finnotams.model.LatLon;
+import net.gofferje.takx.finnotams.model.PolygonGeometry;
 import net.gofferje.takx.finnotams.model.SkyMetadata;
 import net.gofferje.takx.finnotams.model.VerticalLimits;
+import net.gofferje.takx.finnotams.model.Zone;
 import net.gofferje.takx.finnotams.parse.AltitudeParser;
 import org.junit.jupiter.api.Test;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;

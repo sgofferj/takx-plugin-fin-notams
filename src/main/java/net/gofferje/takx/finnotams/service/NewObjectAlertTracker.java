@@ -1,6 +1,7 @@
 package net.gofferje.takx.finnotams.service;
 
 import net.gofferje.takx.finnotams.FinNotamsConstants;
+import net.gofferje.takx.finnotams.geo.GeoMath;
 import net.gofferje.takx.finnotams.model.AirspaceFeature;
 import net.gofferje.takx.finnotams.model.AirspaceLayer;
 import net.gofferje.takx.finnotams.model.AlertCategory;
@@ -32,7 +33,7 @@ public final class NewObjectAlertTracker
     private static final Set<Integer> STATIC_TEMPORARY_OR_RD_LAYER_IDS =
         Set.of(24, 74, 75, 76, 88, 90, 95);
 
-    private final long startupGraceMillis;
+    private final long startupGraceNanos;
     private final LongSupplier nanoClock;
     private final Map<AlertCategory, Set<String>> previous = new EnumMap<>(AlertCategory.class);
     private long baselineStartedNanos;
@@ -46,7 +47,7 @@ public final class NewObjectAlertTracker
 
     public NewObjectAlertTracker(long startupGraceMillis, LongSupplier nanoClock)
     {
-        this.startupGraceMillis = Math.max(0L, startupGraceMillis);
+        this.startupGraceNanos = Math.max(0L, startupGraceMillis) * 1_000_000L;
         this.nanoClock = nanoClock;
     }
 
@@ -79,7 +80,7 @@ public final class NewObjectAlertTracker
             baselineStarted = true;
             baselineStartedNanos = now;
         }
-        boolean quiet = !initialized || now - baselineStartedNanos < startupGraceMillis;
+        boolean quiet = !initialized || now - baselineStartedNanos < startupGraceNanos;
         List<NewObject> added = new ArrayList<>();
         if (!quiet)
         {
@@ -125,12 +126,12 @@ public final class NewObjectAlertTracker
 
         for (Zone zone : snapshot.activeZones())
         {
-            if (zone == null || zone.polygons().isEmpty())
+            if (zone == null || zone.polygons().isEmpty() || PollingCoordinator.isStaticZone(zone))
             {
                 continue;
             }
             AlertCategory category = categoryForZoneKind(zone.endpointKind());
-            current.get(category).putIfAbsent("zone:" + zone.key(), zoneLabel(zone));
+            current.get(category).putIfAbsent(zoneStableKey(zone), zoneLabel(zone));
         }
 
         for (Notam notam : snapshot.notams())
@@ -164,6 +165,26 @@ public final class NewObjectAlertTracker
             }
         }
         return current;
+    }
+
+    /**
+     * Stable key for an active zone based on its semantic identity and geometry, not on volatile
+     * API row ids or duplicate-disambiguation suffixes. The two BVLOS areas share a designator;
+     * their polygons distinguish them reliably even when the backend regenerates row ids or
+     * reorders the response.
+     */
+    static String zoneStableKey(Zone zone)
+    {
+        String kind = zone.endpointKind() == null ? "" : zone.endpointKind();
+        String designator = zone.designator();
+        if (designator == null || designator.isBlank())
+        {
+            designator = zone.identity();
+        }
+        String type = zone.type() == null ? "" : zone.type();
+        String geometry = zone.polygons().isEmpty() ? ""
+            : GeoMath.geometryHash(zone.polygons());
+        return "zone:" + kind + ":" + nullSafe(designator) + ":" + type + ":" + geometry;
     }
 
     public static AlertCategory categoryForZoneKind(String endpointKind)

@@ -1,9 +1,11 @@
 package net.gofferje.takx.finnotams.parse;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import net.gofferje.takx.finnotams.geo.GeoMath;
 import net.gofferje.takx.finnotams.model.LatLon;
 import net.gofferje.takx.finnotams.model.PolygonGeometry;
 import net.gofferje.takx.finnotams.model.VerticalLimits;
+import net.gofferje.takx.finnotams.model.SkyMetadata;
 import net.gofferje.takx.finnotams.model.Zone;
 
 import java.util.ArrayList;
@@ -32,15 +34,17 @@ public final class ZoneParser
         {
             return out;
         }
-        Set<String> used = new HashSet<>();
+        List<ZoneCandidate> candidates = new ArrayList<>();
+        int index = 0;
         for (JsonNode item : data)
         {
+            index++;
             try
             {
-                Zone z = parseZone(item, endpointKind, filterActive, used);
-                if (z != null)
+                ZoneCandidate candidate = parseCandidate(item, endpointKind, filterActive, index);
+                if (candidate != null)
                 {
-                    out.add(z);
+                    candidates.add(candidate);
                 }
             }
             catch (RuntimeException e)
@@ -48,10 +52,59 @@ public final class ZoneParser
                 // skip malformed item
             }
         }
+
+        // Identities must be stable across responses and regardless of API response ordering.
+        // Duplicate designators (e.g. the two BVLOS areas both called "BVLOS") are
+        // disambiguated by their geometry, not by the volatile backend row id. Identical
+        // duplicate rows (same designator, type and geometry) are collapsed.
+        Map<String, ZoneCandidate> unique = new java.util.LinkedHashMap<>();
+        for (ZoneCandidate candidate : candidates)
+        {
+            unique.putIfAbsent(candidate.baseIdentity() + "|" + candidate.discriminator(), candidate);
+        }
+        Map<String, Integer> identityCounts = new HashMap<>();
+        for (ZoneCandidate candidate : unique.values())
+        {
+            identityCounts.merge(candidate.baseIdentity(), 1, Integer::sum);
+        }
+        Set<String> used = new HashSet<>();
+        for (ZoneCandidate candidate : unique.values())
+        {
+            String identity = candidate.baseIdentity();
+            if (identityCounts.getOrDefault(candidate.baseIdentity(), 0) > 1)
+            {
+                identity = identity + ":" + candidate.discriminator();
+            }
+            if (!used.add(identity))
+            {
+                continue;
+            }
+            out.add(new Zone(endpointKind, identity, candidate.designator(), candidate.type(),
+                candidate.id(), candidate.layerId(), candidate.polygons(), candidate.strokeColor(),
+                candidate.fillColor(), candidate.strokeOpacity(), candidate.fillOpacity(),
+                candidate.strokeWeight(), VerticalLimits.unknown(), candidate.metadata()));
+        }
         return out;
     }
 
-    private static Zone parseZone(JsonNode item, String endpointKind, boolean filterActive, Set<String> used)
+    private record ZoneCandidate(
+        String baseIdentity,
+        String designator,
+        String type,
+        Long id,
+        Integer layerId,
+        List<PolygonGeometry> polygons,
+        String strokeColor,
+        String fillColor,
+        Double strokeOpacity,
+        Double fillOpacity,
+        Double strokeWeight,
+        SkyMetadata metadata,
+        String discriminator)
+    {
+    }
+
+    private static ZoneCandidate parseCandidate(JsonNode item, String endpointKind, boolean filterActive, int index)
     {
         if (item == null || !item.isObject())
         {
@@ -66,23 +119,19 @@ public final class ZoneParser
         String type = textOrNull(item.get("type"));
         Long id = item.hasNonNull("id") ? item.get("id").asLong() : null;
         Integer layerId = item.hasNonNull("airspacedataid") ? item.get("airspacedataid").asInt() : null;
-        String identity;
+
+        String baseIdentity;
         if (type != null && designator != null)
         {
-            identity = type + ":" + designator;
+            baseIdentity = type + ":" + designator;
         }
         else if (designator != null)
         {
-            identity = designator;
+            baseIdentity = designator;
         }
         else
         {
-            identity = "id:" + id;
-        }
-        if (!used.add(identity))
-        {
-            identity = identity + ":" + id;
-            used.add(identity);
+            baseIdentity = "id:" + id;
         }
 
         List<PolygonGeometry> polygons = new ArrayList<>();
@@ -92,14 +141,28 @@ public final class ZoneParser
             polygons.add(new PolygonGeometry(List.of(ring)));
         }
 
+        String discriminator;
+        if (!polygons.isEmpty())
+        {
+            String hash = GeoMath.geometryHash(polygons);
+            discriminator = hash.substring(0, 16);
+        }
+        else if (id != null)
+        {
+            discriminator = "id" + id;
+        }
+        else
+        {
+            discriminator = "item" + index;
+        }
+
         Double strokeOpacity = item.hasNonNull("strokeOpacity") ? item.get("strokeOpacity").asDouble() : null;
         Double fillOpacity = item.hasNonNull("fillOpacity") ? item.get("fillOpacity").asDouble() : null;
         Double strokeWeight = item.hasNonNull("strokeWeight") ? item.get("strokeWeight").asDouble() : null;
 
-        return new Zone(endpointKind, identity, designator, type, id, layerId, polygons,
+        return new ZoneCandidate(baseIdentity, designator, type, id, layerId, polygons,
             textOrNull(item.get("strokeColor")), textOrNull(item.get("fillColor")),
-            strokeOpacity, fillOpacity, strokeWeight, VerticalLimits.unknown(),
-            SkyMetadataParser.parse(item));
+            strokeOpacity, fillOpacity, strokeWeight, SkyMetadataParser.parse(item), discriminator);
     }
 
     private static String textOrNull(JsonNode n)

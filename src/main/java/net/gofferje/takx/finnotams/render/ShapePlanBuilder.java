@@ -61,6 +61,12 @@ public final class ShapePlanBuilder
         {
             for (Zone zone : snapshot.activeZones())
             {
+                if (PollingCoordinator.isStaticZone(zone))
+                {
+                    // Permanently active static P areas are rendered by their static layer;
+                    // their synthetic active-zone entries exist only for the active-zone list.
+                    continue;
+                }
                 Integer layerId = effectiveZoneLayerId(zone);
                 if (layerId != null && !s.isLayerVisible(layerId))
                 {
@@ -79,6 +85,22 @@ public final class ShapePlanBuilder
             }
         }
         return deduplicateDisplayNames(out);
+    }
+
+    /** Internal rendered shape key for a zone row (static shape key for synthetic static P areas). */
+    public static String shapeKeyForZone(Zone zone)
+    {
+        if (zone == null)
+        {
+            return "unknown";
+        }
+        if (PollingCoordinator.isStaticZone(zone))
+        {
+            int layerId = zone.layerId() == null ? PollingCoordinator.PROHIBITED_LAYER_ID : zone.layerId();
+            long featureIndex = zone.id() == null ? 0L : zone.id();
+            return "st:" + layerId + ":" + featureIndex + ":0";
+        }
+        return sanitizeKey(zone.key());
     }
 
     /** Layer id controlling an active zone's visibility (Sky airspacedataid, else kind/type fallback). */

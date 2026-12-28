@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,6 +23,13 @@ class NewObjectAlertTrackerTest
 {
     private static final PolygonGeometry POLY = new PolygonGeometry(List.of(List.of(
         new LatLon(60.0, 25.0), new LatLon(60.0, 25.1), new LatLon(60.1, 25.1))));
+    private static final PolygonGeometry POLY2 = new PolygonGeometry(List.of(List.of(
+        new LatLon(61.0, 25.0), new LatLon(61.0, 25.1), new LatLon(61.1, 25.1))));
+
+    private static long ms(long millis)
+    {
+        return TimeUnit.MILLISECONDS.toNanos(millis);
+    }
 
     private static Zone zone(String kind, String designator, String type)
     {
@@ -60,19 +68,19 @@ class NewObjectAlertTrackerTest
     @Test
     void emptyStartupDoesNotEstablishBaselineAndInitialLoadIsQuiet()
     {
-        AtomicLong clock = new AtomicLong(1_000L);
+        AtomicLong clock = new AtomicLong(ms(1_000L));
         NewObjectAlertTracker tracker = new NewObjectAlertTracker(10_000L, clock::get);
 
         assertThat(tracker.update(Snapshot.empty())).isEmpty();
-        clock.addAndGet(5_000L);
+        clock.addAndGet(ms(5_000L));
         // First populated snapshot only establishes baseline, even after the grace period.
         assertThat(tracker.update(zonesSnapshot(zone("dyn10", "EFR35", "R")))).isEmpty();
 
-        clock.addAndGet(2_000L);
+        clock.addAndGet(ms(2_000L));
         assertThat(tracker.update(zonesSnapshot(zone("dyn10", "EFR35", "R"),
             zone("dyn10", "EFR36", "R")))).isEmpty();
 
-        clock.addAndGet(10_000L);
+        clock.addAndGet(ms(10_000L));
         // EFR36 arrived during grace and is part of the baseline.
         assertThat(tracker.update(zonesSnapshot(zone("dyn10", "EFR35", "R"),
             zone("dyn10", "EFR36", "R")))).isEmpty();
@@ -85,21 +93,23 @@ class NewObjectAlertTrackerTest
         NewObjectAlertTracker tracker = new NewObjectAlertTracker(1_000L, clock::get);
 
         tracker.update(zonesSnapshot(zone("dyn10", "EFR35", "R")));
-        clock.set(1_000L);
+        clock.set(ms(1_000L));
         assertThat(tracker.update(zonesSnapshot(zone("dyn10", "EFR35", "R")))).isEmpty();
 
-        clock.set(1_500L);
+        clock.set(ms(1_500L));
         List<NewObject> added = tracker.update(zonesSnapshot(
             zone("dyn10", "EFR35", "R"),
             zone("dyn10", "EFR36", "R")));
         assertThat(added).hasSize(1);
         NewObject obj = added.get(0);
         assertThat(obj.category()).isEqualTo(AlertCategory.AUP_TRA);
-        assertThat(obj.key()).isEqualTo("zone:az:dyn10:R:EFR36");
+        assertThat(obj.key()).isEqualTo(NewObjectAlertTracker.zoneStableKey(
+            zone("dyn10", "EFR36", "R")));
+        assertThat(obj.key()).startsWith("zone:dyn10:EFR36:R:");
         assertThat(obj.label()).isEqualTo("EFR36");
 
         // Same snapshot again is not reported twice.
-        clock.set(2_000L);
+        clock.set(ms(2_000L));
         assertThat(tracker.update(zonesSnapshot(
             zone("dyn10", "EFR35", "R"),
             zone("dyn10", "EFR36", "R")))).isEmpty();
@@ -114,7 +124,7 @@ class NewObjectAlertTrackerTest
 
         tracker.reset();
         assertThat(tracker.update(zonesSnapshot(zone("dyn10", "EFR35", "R")))).isEmpty();
-        clock.addAndGet(1L);
+        clock.addAndGet(ms(1L));
         assertThat(tracker.update(zonesSnapshot(zone("dyn10", "EFR35", "R"),
             zone("dyn10", "EFR36", "R")))).hasSize(1);
     }
@@ -168,7 +178,7 @@ class NewObjectAlertTrackerTest
             notam("A2/26 NOTAMN", "A2/26", true),
             notam("A3/26 NOTAMN", "A3/26", true),
             notam("A4/26", null, true)), Map.of());
-        clock.set(10L);
+        clock.set(ms(10L));
         List<NewObject> added = tracker.update(next);
         assertThat(added).extracting(NewObject::label)
             .containsExactly("NOTAM A3/26", "NOTAM A4/26");
@@ -185,12 +195,51 @@ class NewObjectAlertTrackerTest
 
         AirspaceLayer updatedLayer = layer(75, "R", "Airspace",
             feature(75, 0, "EFR1"), feature(75, 1, "EFR2"));
-        clock.set(10L);
+        clock.set(ms(10L));
         List<NewObject> added = tracker.update(snapshot(List.of(), List.of(), Map.of(75, updatedLayer)));
         assertThat(added).hasSize(1);
         NewObject obj = added.get(0);
         assertThat(obj.category()).isEqualTo(AlertCategory.STATIC_RD);
         assertThat(obj.key()).startsWith("static:75:hash-1:EFR2:R");
         assertThat(obj.label()).isEqualTo("R — EFR2");
+    }
+
+    @Test
+    void sharedDesignatorZonesStayStableWhenApiIdsOrOrderChange()
+    {
+        AtomicLong clock = new AtomicLong(0L);
+        NewObjectAlertTracker tracker = new NewObjectAlertTracker(0L, clock::get);
+        Zone b1 = new Zone("aipsup", "Tempo Other:BVLOS:111", "BVLOS", "Tempo Other", 111L,
+            List.of(POLY), null, null, null, null, null, VerticalLimits.unknown());
+        Zone b2 = new Zone("aipsup", "Tempo Other:BVLOS:222", "BVLOS", "Tempo Other", 222L,
+            List.of(POLY2), null, null, null, null, null, VerticalLimits.unknown());
+        tracker.update(zonesSnapshot(b1, b2));
+
+        clock.set(ms(10L));
+        // Backend regenerated row ids and returned the two areas in reverse order.
+        Zone b1NewId = new Zone("aipsup", "Tempo Other:BVLOS:999", "BVLOS", "Tempo Other", 999L,
+            List.of(POLY), null, null, null, null, null, VerticalLimits.unknown());
+        Zone b2NewId = new Zone("aipsup", "Tempo Other:BVLOS:888", "BVLOS", "Tempo Other", 888L,
+            List.of(POLY2), null, null, null, null, null, VerticalLimits.unknown());
+        assertThat(tracker.update(zonesSnapshot(b2NewId, b1NewId))).isEmpty();
+    }
+
+    @Test
+    void graceUsesNanosecondsFromSystemNanoTime()
+    {
+        AtomicLong clock = new AtomicLong(0L);
+        NewObjectAlertTracker tracker = new NewObjectAlertTracker(30_000L, clock::get);
+        tracker.update(zonesSnapshot(zone("dyn10", "EFR35", "R")));
+
+        // 1 s after the baseline, a new object is still part of the startup load.
+        clock.set(ms(1_000L));
+        assertThat(tracker.update(zonesSnapshot(zone("dyn10", "EFR35", "R"),
+            zone("dyn10", "EFR36", "R")))).isEmpty();
+
+        // After the 30 s grace period, a genuinely new object is reported.
+        clock.set(ms(31_000L));
+        List<NewObject> added = tracker.update(zonesSnapshot(zone("dyn10", "EFR35", "R"),
+            zone("dyn10", "EFR36", "R"), zone("dyn10", "EFR37", "R")));
+        assertThat(added).extracting(NewObject::label).containsExactly("EFR37");
     }
 }
