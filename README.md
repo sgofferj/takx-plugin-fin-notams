@@ -1,10 +1,27 @@
 # FinNOTAM — TAKX plugin
 
-FinNOTAM (`net.gofferje.takx.finnotams` / type `FinNOTAM`) is a TAKX 5.9.0 app plugin that displays
-Finnish airspace (static zones), active temporary airspace (AUP/UUP, NOTAM-activated zones and AIP SUP
-temporary zones) and EFIN NOTAMs on the TAKX 3D map.
+FinNOTAM (`net.gofferje.takx.finnotams` / type `FinNOTAM`) is a TAKX 5.9.0 app plugin that shows
+Finnish airspace and EFIN NOTAMs on the TAKX 3D map.
 
----
+## Features at a glance
+
+- **Finnish airspace on the 3D map** — static zones (restricted, danger, prohibited, UAS and
+  optional FIR/CTR/TMA/CTA/RMZ/FIZ/sector/ADIZ layers) plus currently active temporary airspace
+  (AUP/UUP TRA/TSA/CBA/FBZ, NOTAM- or AUP-activated R/D/P, and AIP SUP temporary zones).
+- **EFIN NOTAMs** — a sortable, filterable NOTAM list that updates automatically on a configurable
+  interval.
+- **Useful details** — name, type, activity hours, airspace class, remarks and vertical limits in
+  both raw and converted units (UTC and local Finnish time), with optional 3D altitude/volume
+  rendering.
+- **Layer control and live tables** — toggle static and active layers, see active-zone counts,
+  click a table row to highlight the shape on the map, and sort tables naturally (e.g. `EFR99`
+  before `EFR100`).
+- **Optional new-object alerts** — TAKX notification and/or a chosen sound when a new active zone,
+  NOTAM or static feature appears; existing objects at startup do not alert.
+- **Fast and polite data access** — Fintraffic Sky data is cached on disk, refreshed with
+  conditional requests and conservative configurable polling; altitude lookups are cached and
+  paced.
+- **Display only** — no CoT or TAK Server sharing.
 
 > ## ⚠️ IMPORTANT — INFORMATIVE ONLY
 >
@@ -35,9 +52,7 @@ temporary zones) and EFIN NOTAMs on the TAKX 3D map.
 >
 > On first start a modal disclaimer is shown; it must be acknowledged once and is not shown again.
 
----
-
-## Features
+## Detailed features
 
 - **Static airspace catalogue** from Fintraffic Sky (`zonesfromfile` merged with `geojson` layer
   metadata): R, D, P, UAS layers (UAS Zone, Permissive, Prohibitive, Aerial Filming Permission) and
@@ -118,50 +133,16 @@ or the settings dialog.
   flat clamp-to-ground polygon.
 - Any shape service error falls back to flat rendering for that shape rather than failing the update.
 
-## Requirements
+## Requirements and installation
 
-- TAKX 5.9.0 (platform `5.9.0`, kernel `9.29.0`)
-- JDK 17 (e.g. `JAVA_HOME=/path/to/jdk-17`) for building
-- Gradle wrapper is included (`./gradlew`)
+- TAKX 5.9.0
+- Download the latest `plugin.finnotams-<version>.jar` from
+  [GitHub Releases](https://github.com/sgofferj/takx-plugin-fin-notams/releases), copy it into the
+  TAKX `plugins` directory and restart TAKX. On first start, the disclaimer dialog appears before
+  the map updates begin; acknowledge it to persist the confirmation and continue.
 
-## Build, test and install
-
-```bash
-# run unit tests (JUnit 5 + AssertJ + Mockito, offline fixtures)
-./gradlew test
-
-# run tests and install plugin.finnotams-<version>.jar into /opt/TAKX/plugins
-./gradlew install
-```
-
-The build writes `build/libs/plugin.finnotams-<version>.jar` (development builds are versioned
-`0.1.2-SNAPSHOT`; `-Prelease -Pfinal` builds the release version from `projectVersion.txt`) and copies
-it into `/opt/TAKX/plugins`. The jar contains only the plugin classes and
-resources; TAKX, TAK kernel, WorldWind and Jackson are **not** bundled (Jackson is referenced through
-`@LibraryDependency`; the jar must not contain `gov/takx/**`, `gov/tak/**`, `gov/nasa/**` or
-`com/fasterxml/**`). TAKX is configured via `takxInstallDir` in `build.gradle` (default `/opt/TAKX`).
-
-Restart TAKX after installing the jar. On first start, the disclaimer dialog appears before the map
-updates begin; acknowledge it to persist the confirmation and continue.
-
-### Versioning and releases
-
-FinNOTAM uses semantic versioning (`MAJOR.MINOR.PATCH`) stored in
-[`projectVersion.txt`](projectVersion.txt); the current version is `0.1.2`. Release builds use Gradle's
-`-Prelease -Pfinal` flags (which require a clean git working tree). Bump the version before
-committing/releasing (PATCH for fixes, MINOR for backward-compatible features/settings, MAJOR for
-breaking changes) and update the README version reference.
-
-After committing and pushing the release version, build and publish a GitHub release with the jar
-attached:
-
-```bash
-scripts/release.sh
-```
-
-The script verifies a clean working tree, runs `./gradlew clean test jar -Prelease -Pfinal`, and runs
-`gh release create v<version> build/libs/plugin.finnotams-<version>.jar --generate-notes`. It requires
-an authenticated `gh` CLI with permission to create releases in the repository.
+Current version: `0.1.2`. Build, test and release instructions are in
+[DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Settings
 
@@ -191,23 +172,6 @@ Open the settings dialog from the FinNOTAM panel (gear button):
 
 Settings and the disclaimer acknowledgement are persisted in the TAKX VFS (and plugin state) and
 restored on subsequent starts.
-
-## Project layout
-
-```
-src/main/java/net/gofferje/takx/finnotams/
-  FinNotamsAppPlugin.java   plugin lifecycle, callbacks, VFS setup
-  api/                      Sky endpoints + HTTP client (retries, conditional GET)
-  model/                    Airspace, zone, NOTAM, settings, snapshot models
-  parse/                    Sky envelope, GeoJSON, zone, NOTAM, altitude, coordinate parsers
-  geo/                      circle approximation, area, containment, hashes
-  format/                   altitude/unit, display labels, UTC/local time, natural table order
-  render/                   altitude policy, shape plan builder, reconciler, EDT renderer
-  service/                  caches, polling coordinator, active-zone list builder, alert tracker,
-                            altitude resolver, settings codec
-  ui/                       panel, settings dialog, first-run disclaimer
-src/test/                   JUnit 5 tests + live API fixtures
-```
 
 ## Attribution
 
